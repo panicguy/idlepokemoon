@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke Moon - Oficina Automática
 // @namespace    local.pokemoon.profissoes
-// @version      1.8.4
+// @version      1.8.5
 // @description  Bancada com estoque disponível quando a busca está desligada, prioridade de XP, consumíveis, pedidos, estufa e expedições.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
@@ -336,6 +336,19 @@ function atlasDropRank(loot, item, grade) {
   }));
 }
 
+function benchMaterialAmount(view, cost) {
+  const recipes = view?.nucleo?.prof?.receitas || [];
+  for (const recipe of recipes) {
+    const variantCosts = (recipe.tipos || []).flatMap(variant => variant.custo || []);
+    for (const material of [...(recipe.custo || []), ...variantCosts]) {
+      if (material.id !== cost.id || Number(material.grau) !== cost.grau || material.tem == null) continue;
+      const amount = Number(material.tem);
+      if (Number.isFinite(amount) && amount >= 0) return amount;
+    }
+  }
+  return null;
+}
+
 function gatherEligibleZones(origin,zones,allowed,level) {
   if(!origin || origin.categoria==='boss' || origin.semRota)return [];
   const routes=(origin.rotas||[]).filter(r=>!r.boss && !r.lutas && typeof r.tier==='string');
@@ -651,13 +664,11 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
             if (cost.tem >= cost.qtd) continue;
             const origin = await materialOrigin(cost, true);
             if (ticket !== generation || !enabled) return true;
-            if (!Number.isFinite(Number(origin.tem)) ||
-                (Number(origin.tem) < cost.qtd && !gatherEligibleZones(origin, huntCatalog, allowed, s.player.level).length)) {
+            if (!gatherEligibleZones(origin, huntCatalog, allowed, s.player.level).length) {
               unavailable = cost;
               eligible = false;
               break;
             }
-            proposal.set(cost.id + '@' + cost.grau, {...cost, tem:Number(origin.tem)});
           }
           if (eligible) {
             combined.clear();
@@ -717,8 +728,12 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
       Object.assign(gathering,{rid:stellarDemand.rid,recipe:stellarDemand.name,tipo:null,n:stellarDemand.n,purpose:'stellar',costs:stellarDemand.costs});saveGather();
     }
     let target=null,all=true;
-    for(const c of gathering.costs){const origin=await materialOrigin(c,true);if(ticket!==generation)return true;
-      c.tem=Number(origin.tem)||0;
+    for(const c of gathering.costs){
+      // The current bench view reports what is actually available for this grade.
+      const onBench = benchMaterialAmount(v,c);
+      if(onBench !== null && onBench >= c.qtd){c.tem=onBench;continue;}
+      const origin=await materialOrigin(c,true);if(ticket!==generation)return true;
+      c.tem=onBench ?? (Number(origin.tem)||0);
       if(c.tem<c.qtd){all=false;
         const allowed=await window.IPM_HUNTS.liberadas();
         const zones=await bestGatherZones(origin,huntCatalog,allowed,s.player.level,c,()=>ticket===generation && enabled && options().gather);
