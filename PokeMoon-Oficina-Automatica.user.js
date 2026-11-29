@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke Moon - Oficina Automática
 // @namespace    local.pokemoon.profissoes
-// @version      1.8.3
+// @version      1.8.4
 // @description  Bancada com estoque disponível quando a busca está desligada, prioridade de XP, consumíveis, pedidos, estufa e expedições.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
@@ -324,6 +324,18 @@ function gatherRecipeCandidates(v,o={}) {
     .filter(r=>!r.blocked && r.costs.length && r.costs.every(c=>c.id && c.qtd>0 && !/(gold|diam|dinheiro|money|coin)/i.test(c.id)) && r.costs.some(c=>c.tem<c.qtd))
     .sort((a,b)=>b.score-a.score || b.priority-a.priority || a.name.localeCompare(b.name));
 }
+function atlasDropRank(loot, item, grade) {
+  const normalize = value => String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase();
+  const order = ['comum','incomum','raro','superraro'];
+  const matches = (loot || []).filter(drop =>
+    (normalize(drop.item) === normalize(item) || normalize(drop.nome) === normalize(item)) &&
+    Number(drop.grau || 1) === Number(grade) && ['profissao','material'].includes(drop.tipo));
+  return Math.min(4, ...matches.map(drop => {
+    const rank = order.indexOf(drop.raridade || 'comum');
+    return rank < 0 ? 4 : rank;
+  }));
+}
+
 function gatherEligibleZones(origin,zones,allowed,level) {
   if(!origin || origin.categoria==='boss' || origin.semRota)return [];
   const routes=(origin.rotas||[]).filter(r=>!r.boss && !r.lutas && typeof r.tier==='string');
@@ -548,6 +560,45 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
     const response=await fetch(route+(route.includes('?')?'&':'?')+'token='+encodeURIComponent(tk),{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000)});
     const data=await response.json();if(!response.ok || data?.err)throw Error(data?.err || 'HTTP '+response.status);return data;}
   async function materialOrigin(c,fresh=false){const key=c.id+'@'+c.grau;let cached=originCache.get(key);if(fresh || !cached){cached=await gatherRead('/api/profissoes/origem?item='+encodeURIComponent(c.id)+'&grau='+c.grau);originCache.set(key,cached);}return cached;}
+  const atlasCacheKey = 'ipm-oficina-atlas-v1';
+  const atlasRequests = new Map();
+  let atlasCache = {};
+  try { atlasCache = JSON.parse(localStorage.getItem(atlasCacheKey) || '{}') || {}; } catch (_) {}
+
+  async function atlasLoot(species) {
+    const key = String(species || '').trim().toLowerCase();
+    if (!key) return null;
+    const cached = Object.hasOwn(atlasCache,key) && atlasCache[key];
+    if (cached && Date.now() - cached.readAt < 7 * 86400000) return cached.loot;
+    if (atlasRequests.has(key)) return atlasRequests.get(key);
+    const pending = gatherRead('/api/huntficha?nome=' + encodeURIComponent(key)).then(data => {
+      if (!Array.isArray(data.loot)) throw Error('Ficha sem lista de drops: '+species);
+      const loot = data.loot.map(({item,nome,tipo,grau,raridade}) => ({item,nome,tipo,grau,raridade}));
+      Object.defineProperty(atlasCache,key,{value:{readAt:Date.now(),loot},enumerable:true,configurable:true});
+      return loot;
+    }).finally(() => atlasRequests.delete(key));
+    atlasRequests.set(key,pending);
+    return pending;
+  }
+
+  function saveAtlasCache() {
+    try { localStorage.setItem(atlasCacheKey,JSON.stringify(atlasCache)); } catch (_) {}
+  }
+
+  async function bestGatherZones(origin,zones,allowed,level,cost,valid) {
+    const candidates = gatherEligibleZones(origin,zones,allowed,level);
+    if (candidates.length < 2) return candidates;
+    const ranked = [];
+    for (const zone of candidates) {
+      if (!valid()) return [];
+      let drops;
+      try { drops = await atlasLoot(zone.esp); } catch (_) { drops = null; }
+      ranked.push({...zone, dropRank:atlasDropRank(drops,origin.item || cost.id,cost.grau)});
+    }
+    saveAtlasCache();
+    // Compare rarity only among eligible drops of the exact required grade.
+    return ranked.sort((a,b) => Number(a.shinyOnly)-Number(b.shinyOnly) || a.dropRank-b.dropRank);
+  }
   const zoneNow=()=>Number.isInteger(state()?.inst?.zona)?state().inst.zona:state()?.zone?.index;
   const listedGatherSettings = opt => JSON.stringify([opt.bench, opt.focus,
     (opt.craftGoals || []).map(goal => [goal.prof, goal.rid, goal.tipo, goal.target, goal.quality])]);
@@ -669,7 +720,9 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
     for(const c of gathering.costs){const origin=await materialOrigin(c,true);if(ticket!==generation)return true;
       c.tem=Number(origin.tem)||0;
       if(c.tem<c.qtd){all=false;
-        const allowed=await window.IPM_HUNTS.liberadas();const zones=gatherEligibleZones(origin,huntCatalog || (huntCatalog=(await gatherRead('/api/hunts')).zonas),allowed,s.player.level);
+        const allowed=await window.IPM_HUNTS.liberadas();
+        const zones=await bestGatherZones(origin,huntCatalog,allowed,s.player.level,c,()=>ticket===generation && enabled && options().gather);
+        if(ticket!==generation)return true;
         if(!zones.length){gathering.returning=true;saveGather();render('Fonte deixou de ser elegível; retornando sem entrar em boss.');return true;}
         target={...c,zone:zones[0]};break;
       }
@@ -708,6 +761,47 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
   moonDock().drag(panel,panel.querySelector('[data-handle]'),{storageKey:'ipm-auto-prof-position-v1'});
   panel.querySelector('[data-close]').onclick=()=>{panel.hidden=true;moonDock().sync();};
   const status=panel.querySelector('[data-status]'),toggle=panel.querySelector('[data-toggle]');
+  const atlasButton = document.createElement('button');
+  atlasButton.type = 'button';
+  atlasButton.className = 'moon-go';
+  atlasButton.textContent = 'Exportar drops do Atlas';
+  const atlasStatus = document.createElement('div');
+  atlasStatus.className = 'moon-note';
+  status.after(atlasButton,atlasStatus);
+  atlasButton.onclick = async () => {
+    atlasButton.disabled = true;
+    try {
+      const zones = (await gatherRead('/api/hunts')).zonas;
+      if (!Array.isArray(zones)) throw Error('Catálogo indisponível.');
+      const hunts = zones.filter(zone => typeof zone.esp === 'string' && zone.esp && Number.isInteger(zone.i));
+      const species = [...new Set(hunts.map(zone => zone.esp.toLowerCase()))];
+      const drops = new Map();
+      const failed = [];
+      for (const name of species) {
+        atlasStatus.textContent = 'Atlas: '+(drops.size+failed.length)+'/'+species.length+' espécies.';
+        try { drops.set(name,await atlasLoot(name)); } catch (e) {
+          failed.push(name);
+          if (/429|sessão/i.test(e.message)) break;
+        }
+        if ((drops.size+failed.length) % 20 === 0) saveAtlasCache();
+        await new Promise(resolve=>setTimeout(resolve,120));
+      }
+      saveAtlasCache();
+      const result = {source:'Idle Poke Moon Hunts Atlas',date:new Date().toISOString(),
+        complete:drops.size===species.length,
+        missing:species.filter(name=>!drops.has(name)),
+        hunts:hunts.map(({i,n,esp,tier,lv,r})=>({id:i,hunt:n,species:esp,tier,level:lv,region:r,drops:drops.get(esp.toLowerCase())??null}))};
+      const url = URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'idlemoon-hunts-atlas.json';
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+      atlasStatus.textContent = result.complete ? 'Atlas exportado: '+hunts.length+' hunts.' :
+        'Atlas parcial: faltaram '+result.missing.length+' fichas. Clique novamente para retomar.';
+    } catch (e) { atlasStatus.textContent = 'Atlas: '+e.message; }
+    finally { atlasButton.disabled = false; }
+  };
   panel.querySelector('[data-toggle]').insertAdjacentHTML('beforebegin','<label class="moon-line" title="Usa uma ampulheta existente para concluir um craft ativo; poupa ao menos 5 minutos.">Usar Ampulheta de Bolso<input type="checkbox" data-opt="hourglass"></label><div data-combat-stock><div class="moon-section">CONSUMÍVEIS · ESTOQUE 10 CADA</div><div class="prof-stock-add"><select data-stock-select aria-label="Consumível e elemento"></select><button type="button" data-stock-add>Add</button></div><div data-stock-list></div><div class="moon-note" data-stock-status></div></div>');
   const craftQualities = ['Comum', 'Boa', 'Excelente', 'Perfeita', 'Lendária'];
   let craftGoals = [];
