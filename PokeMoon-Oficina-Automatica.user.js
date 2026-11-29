@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke Moon - Oficina Automática
 // @namespace    local.pokemoon.profissoes
-// @version      1.8.2
+// @version      1.8.3
 // @description  Bancada com estoque disponível quando a busca está desligada, prioridade de XP, consumíveis, pedidos, estufa e expedições.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
@@ -77,7 +77,8 @@ function listedGatherTargets(view, options, catalog) {
     if (typed !== !!goal.tipo) continue;
     const variant = goal.tipo ? recipe.tipos?.find(item => item.tipo === goal.tipo) : recipe;
     if (!variant || paid(variant)) continue;
-    const {missing} = listedCraftStock(goal, inventory, jobs);
+    const {owned, missing} = listedCraftStock(goal, inventory, jobs);
+    if (owned > Math.min(5, goal.target - 1)) continue;
     if (!Number.isInteger(missing) || missing < 1 || missing > 100 ||
         !listedCraftChance(recipe, goal.quality, focusSlots, options.focus).possible) continue;
     const costs = (variant.custo || recipe.custo || []).map(cost => ({
@@ -305,8 +306,7 @@ function stellarFragmentUseAllowed(plan){
 'use strict';
 function gatherRecipeCandidates(v,o={}) {
   const p=v?.nucleo?.prof,f=p?.fila;
-  if (o.selectedCrafts) return listedGatherTargets(v, o, o.catalog).filter(recipe =>
-    recipe.costs.some(cost => cost.tem < cost.qtd));
+  if (o.selectedCrafts) return listedGatherTargets(v, o, o.catalog);
   // This explicit demand is for a bounded sieve batch, even with zero XP or a full queue.
   // It is built by the fixed Stellar Fragment policy, never by an order or URL.
   if(o.fragmentoEstelar && o.stellarPriority){const r=o.stellarGather;return r?.rid==='pes-29' && Number.isInteger(r.n) && r.n>=1 && r.n<=50 && r.purpose==='stellar' && Array.isArray(r.costs) && r.costs.length===2 && r.costs.every(c=>c.grau===2 && ((c.id==='enchanted gem' && c.qtd===13*r.n) || (c.id==='semente' && c.qtd===5*r.n))) && new Set(r.costs.map(c=>c.id)).size===2?[r]:[];}
@@ -549,9 +549,11 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
     const data=await response.json();if(!response.ok || data?.err)throw Error(data?.err || 'HTTP '+response.status);return data;}
   async function materialOrigin(c,fresh=false){const key=c.id+'@'+c.grau;let cached=originCache.get(key);if(fresh || !cached){cached=await gatherRead('/api/profissoes/origem?item='+encodeURIComponent(c.id)+'&grau='+c.grau);originCache.set(key,cached);}return cached;}
   const zoneNow=()=>Number.isInteger(state()?.inst?.zona)?state().inst.zona:state()?.zone?.index;
+  const listedGatherSettings = opt => JSON.stringify([opt.bench, opt.focus,
+    (opt.craftGoals || []).map(goal => [goal.prof, goal.rid, goal.tipo, goal.target, goal.quality])]);
   const atGatherZone=z=>zoneNow()===z.index && (state()?.inst?.furiosa===true)===z.furiosa;
-  async function gatherTravel(z,ticket){
-    z.furiosa=gatherHasAoE(state());
+  async function gatherTravel(z,ticket,returning=false){
+    if (!returning) z.furiosa=gatherHasAoE(state());
     const known=huntCatalog?.find(x=>x.i===z.index);
     if(!known || known.boss || known.chefe || known.luta || known.bossId || !Number.isInteger(z.index) || ticket!==generation)throw Error('Viagem cancelada.');
     if(atGatherZone(z))return;
@@ -566,23 +568,72 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
   }
   async function gatherTick(v,ticket){
     const opt={...options(),catalog:window.P2.dados,stellarGather:stellarDemand,stellarPriority,combatGather:combatDemand,stockManagedRids:combatManaged},s=state();
-    if(observeGatherShiny()){if(gathering)gatherLease();render('Shiny na hunt: aguardando finalizar a captura antes de viajar.');return true;}
+    if(observeGatherShiny()){
+      if (opt.selectedCrafts && !gathering) return false;
+      if(gathering)gatherLease();
+      render('Shiny na hunt: aguardando finalizar a captura antes de viajar.');return true;
+    }
     if(!gathering){
       if(!enabled || !opt.gather || Date.now()-originsCheckedAt<60000)return false;
       if(!s?.active || Number(s.active.hp)<=0 || s.fainted || s.boss?.active || !s.auto?.hunt || !Number.isInteger(zoneNow()))return false;
       const candidates=gatherRecipeCandidates(v,opt);if(!candidates.length)return false;
+      if (opt.selectedCrafts && candidates.length === 1 &&
+          candidates[0].costs.every(cost => cost.tem >= cost.qtd)) return false;
       originsCheckedAt=Date.now();
       if(!window.IPM_HUNTS?.liberadas){render('Busca: interface de hunts indisponível.');return true;}
       huntCatalog=huntCatalog || (await gatherRead('/api/hunts')).zonas;
       if(!Array.isArray(huntCatalog))throw Error('Catálogo de hunts inválido.');
       if(!huntCatalog.some(z=>z.i===zoneNow() && !z.boss && !z.chefe && !z.luta && !z.bossId))return false;
       const allowed=await window.IPM_HUNTS.liberadas();if(!(allowed instanceof Set))throw Error('Hunts liberadas indisponíveis.');
-      let unavailable=null;
+      if (opt.selectedCrafts) {
+        const combined = new Map();
+        const names = [];
+        let unavailable = null;
+        for (const recipe of candidates) {
+          const proposal = new Map(combined);
+          for (const cost of recipe.costs) {
+            const key = cost.id + '@' + cost.grau;
+            proposal.set(key, {...cost, qtd:cost.qtd + (proposal.get(key)?.qtd || 0)});
+          }
+          let eligible = true;
+          for (const cost of proposal.values()) {
+            if (cost.tem >= cost.qtd) continue;
+            const origin = await materialOrigin(cost, true);
+            if (ticket !== generation || !enabled) return true;
+            if (!Number.isFinite(Number(origin.tem)) ||
+                (Number(origin.tem) < cost.qtd && !gatherEligibleZones(origin, huntCatalog, allowed, s.player.level).length)) {
+              unavailable = cost;
+              eligible = false;
+              break;
+            }
+            proposal.set(cost.id + '@' + cost.grau, {...cost, tem:Number(origin.tem)});
+          }
+          if (eligible) {
+            combined.clear();
+            for (const [key, cost] of proposal) combined.set(key, cost);
+            names.push(recipe.name);
+          }
+        }
+        const costs = [...combined.values()];
+        if (!costs.some(cost => cost.tem < cost.qtd)) {
+          if (!unavailable) return false;
+          render('Sem hunt liberada para '+unavailable.id+' · grau '+unavailable.grau+'. Bosses ignorados.');
+          return true;
+        }
+        gathering = {
+          origin:{index:zoneNow(),furiosa:s.inst?.furiosa===true,name:s.inst?.nome||s.zone?.name||'hunt original'},
+          recipe:names.join(', '), purpose:'listed', costs, settings:listedGatherSettings(opt),
+          started:Date.now(),settleUntil:Date.now()+17000,phase:'preparing',destination:null
+        };
+        saveGather();gatherLease();
+        render('Buscando materiais para repor: '+gathering.recipe+'…');
+        return true;
+      }
       for(const recipe of candidates.slice(0,12)){
         const costs=[];let possible=true;
         for(const c of recipe.costs){if(c.tem>=c.qtd){costs.push(c);continue;}
-          const origin=await materialOrigin(c, opt.selectedCrafts),zones=gatherEligibleZones(origin,huntCatalog,allowed,s.player.level);
-          if(!zones.length && !(opt.selectedCrafts && Number(origin.tem)>=c.qtd)){unavailable=c;possible=false;break;}
+          const origin=await materialOrigin(c),zones=gatherEligibleZones(origin,huntCatalog,allowed,s.player.level);
+          if(!zones.length){possible=false;break;}
           costs.push(c);
         }
         if(ticket!==generation || !enabled || !options().gather)return true;
@@ -590,34 +641,26 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
         gathering={origin:{index:zoneNow(),furiosa:s.inst?.furiosa===true,name:s.inst?.nome||s.zone?.name||'hunt original'},rid:recipe.rid,recipe:recipe.name,tipo:recipe.tipo,n:recipe.n,purpose:recipe.purpose,costs,started:Date.now(),settleUntil:Date.now()+17000,phase:'preparing',destination:null};
         saveGather();gatherLease();render('Busca de insumos: pausando temporariamente as outras rotas…');return true;
       }
-      if(opt.selectedCrafts && !unavailable)return false;
-      render(opt.selectedCrafts
-        ? 'Sem hunt liberada para '+unavailable.id+' · grau '+unavailable.grau+'. Bosses ignorados.'
-        : 'Busca: nenhum craft com todos os insumos faltantes disponíveis em hunts liberadas. Bosses ignorados.');return true;
+      render('Busca: nenhum craft com todos os insumos faltantes disponíveis em hunts liberadas. Bosses ignorados.');return true;
     }
     gatherLease();
     if(!huntCatalog)huntCatalog=(await gatherRead('/api/hunts')).zonas;
     if(ticket!==generation)return true;
+    if(s.boss?.active){render('Busca aguardando fim do boss já iniciado; nenhuma chave será usada.');return true;}
     if(!enabled || !opt.gather || gathering.purpose==='stellar' && !opt.fragmentoEstelar)gathering.returning=true;
     if (!!opt.selectedCrafts !== (gathering.purpose === 'listed')) gathering.returning=true;
+    if (gathering.purpose === 'listed' && gathering.settings !== listedGatherSettings(opt)) gathering.returning=true;
     if(gathering.purpose==='combat'&&(!combatManaged.includes(gathering.rid)||!(gathering.rid==='her-11'?opt.offenseTypes:opt.defenseTypes).includes(gathering.tipo)))gathering.returning=true;
     if(gathering.returning){
-      const origin=gathering.origin;render('Voltando para '+origin.name+'…');await gatherTravel(origin,ticket);
+      const origin=gathering.origin;render('Voltando para '+origin.name+'…');await gatherTravel(origin,ticket,true);
       if(ticket===generation && atGatherZone(origin)){gathering=null;saveGather();gatherLease();render(enabled?'Voltou à hunt original. Retomando produção.':'Desligada. Retorno à hunt original concluído.');originsCheckedAt=Date.now();}
       return true;
     }
     if(Date.now()<gathering.settleUntil){render('Busca: aguardando as outras rotas terminarem a ação em andamento…');return true;}
     if(!s?.active || Number(s.active.hp)<=0 || s.fainted || !s.auto?.hunt){render('Busca aguardando Pokémon ativo e caça ligada.');return true;}
-    if(s.boss?.active){render('Busca aguardando fim do boss já iniciado; nenhuma chave será usada.');return true;}
     // Mudança manual de hunt respeita a escolha do jogador; a reserva é liberada.
     if(gathering.phase==='hunting' && gathering.destination && !atGatherZone(gathering.destination)){
       if(zoneNow()!==gathering.destination.index){gathering=null;saveGather();gatherLease();render('Busca cancelada: hunt alterada fora da Oficina.');return true;}
-    }
-    if (gathering.purpose === 'listed') {
-      const current = listedGatherTargets(v, opt, opt.catalog).find(recipe =>
-        recipe.rid === gathering.rid && recipe.tipo === gathering.tipo);
-      gathering.costs = current?.costs || [];
-      if (current) gathering.n = current.n;
     }
     if(!opt.selectedCrafts && stellarDemand && stellarPriority && gathering.purpose!=='stellar'){
       Object.assign(gathering,{rid:stellarDemand.rid,recipe:stellarDemand.name,tipo:null,n:stellarDemand.n,purpose:'stellar',costs:stellarDemand.costs});saveGather();
@@ -632,6 +675,12 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
       }
     }
     if(all){
+      if (gathering.purpose === 'listed') {
+        gathering.returning = true;
+        saveGather();
+        render('Insumos da meta reunidos. Voltando à hunt original…');
+        return true;
+      }
       if(gathering.purpose==='combat'){
         gathering.costs=[];
         const next=await nextGatherRecipe(v,ticket);if(ticket!==generation)return true;
@@ -821,9 +870,11 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
       const normalView=opt.fragmentoEstelar?structuredClone(v):v;
       if(opt.fragmentoEstelar){normalView.nucleo.prof.receitas=normalView.nucleo.prof.receitas.filter(r=>r.id!=='pes-29' && (!stellarNeed || !opt.gather || opt.selectedCrafts || ![...(r.custo||[]),...(r.tipos||[]).flatMap(t=>t.custo||[])].some(c=>c.id==='fragmento estelar' && Number(c.grau)===5 || ['enchanted gem','semente'].includes(c.id) && Number(c.grau)===2)));const f=normalView.nucleo.prof.fila,keep=Math.max(0,Number(stellar?.reserveSlots)||0);f.livres={vagas:Math.max(0,Number(f.livres?.vagas)||0),espera:Math.max(0,Number(f.livres?.espera)||0)};let reserve=keep;for(const k of ['espera','vagas']){const take=Math.min(f.livres[k],reserve);f.livres[k]-=take;reserve-=take;}}
       const normal=professionPlan(normalView,{...opt,stockManagedRids:combatManaged,craftType:state()?.active?.tmArea},window.P2.dados);
-      const consume=listedConsumablePlan(v,opt);
+      const consume=gathering ? null : listedConsumablePlan(v,opt);
       const plan=normal.op==='coletar'?normal:consume || hourglass || (stellar?.op?stellar:stock.op?stock:normal);
-      if(!(stellarDemand && normal.op==='fazer') && !stellar?.op && !stock.op && !hourglass && !['coletar','expMandar','expAbrir'].includes(plan.op) && (gathering || (stellarDemand || combatDemand || !plan.op) && opt.gather) && await gatherTick(normalView,ticket))return;
+      if (plan.op !== 'coletar' && (gathering?.purpose === 'listed' ||
+          opt.selectedCrafts && (opt.gather || gathering)) && await gatherTick(normalView,ticket)) return;
+      if(!opt.selectedCrafts && gathering?.purpose !== 'listed' && !(stellarDemand && normal.op==='fazer') && !stellar?.op && !stock.op && !hourglass && !['coletar','expMandar','expAbrir'].includes(plan.op) && (gathering || (stellarDemand || combatDemand || !plan.op) && opt.gather) && await gatherTick(normalView,ticket))return;
       if(!enabled)return;
       if(!plan.op){render(stellarPriority?stellar.wait:plan.wait);return;}
       if(!allowedOps.has(plan.op) || (plan.args?.foco===true && !['fazer','pedFabricar'].includes(plan.op)) || plan.args?.pagar || plan.args?.confirmo)throw Error('Ação não permitida.');
