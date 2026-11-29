@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke Moon - Oficina Automática
 // @namespace    local.pokemoon.profissoes
-// @version      1.8.5
+// @version      1.8.6
 // @description  Bancada com estoque disponível quando a busca está desligada, prioridade de XP, consumíveis, pedidos, estufa e expedições.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
@@ -556,13 +556,6 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
     const renderer=window.CacaTela?.render;if(renderer && renderer!==hookedShinyRender){hookedShinyRender=renderer;const original=renderer.receber;renderer.receber=function(ev){events(ev);return original.apply(this,arguments);};}
     return shinyIds.size>0 || Date.now()<shinyHoldUntil || (st?.captures || []).some(c=>c.shiny);
   }
-  async function nextGatherRecipe(v,ticket){
-    const s=state(),allowed=await window.IPM_HUNTS.liberadas();
-    for(const recipe of gatherRecipeCandidates(v,{...options(),catalog:window.P2.dados,stellarGather:stellarDemand,stellarPriority,combatGather:combatDemand,stockManagedRids:combatManaged})){const costs=[];let possible=true;
-      for(const c of recipe.costs){if(c.tem>=c.qtd){costs.push(c);continue;}const origin=await materialOrigin(c,true),zones=gatherEligibleZones(origin,huntCatalog,allowed,s.player.level);if(Number(origin.tem)<c.qtd && !zones.length){possible=false;break;}costs.push({...c,tem:Number(origin.tem)||0});}
-      if(ticket!==generation || !enabled || !options().gather)return null;if(possible && costs.some(c=>c.tem<c.qtd))return {...recipe,costs};
-    }return null;
-  }
   const gatherKey=()=> 'ipm-auto-prof-gather-v1:'+owner;
   function saveGather(){if(owner)localStorage.setItem(gatherKey(),JSON.stringify(gathering));}
   function gatherLease(){window.__ipmProfessionGatherLease=gathering?{owner,since:gathering.started}:null;}
@@ -629,6 +622,21 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
     if(data.state && typeof handleStateUpdate==='function')handleStateUpdate(data.state);
     if(ticket!==generation)return;
     if(!atGatherZone(z))throw Error('Chegada ainda não confirmada; verificará novamente.');
+  }
+  async function finishGatherTrip(ticket) {
+    const origin = gathering.origin;
+    gathering.returning = true;
+    saveGather();
+    render('Voltando para '+origin.name+'…');
+    await gatherTravel(origin,ticket,true);
+    if(ticket===generation && atGatherZone(origin)){
+      gathering=null;
+      saveGather();
+      gatherLease();
+      render(enabled?'Voltou à hunt original. Retomando produção.':'Desligada. Retorno à hunt original concluído.');
+      originsCheckedAt=Date.now();
+    }
+    return true;
   }
   async function gatherTick(v,ticket){
     const opt={...options(),catalog:window.P2.dados,stellarGather:stellarDemand,stellarPriority,combatGather:combatDemand,stockManagedRids:combatManaged},s=state();
@@ -712,20 +720,13 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
     if(!enabled || !opt.gather || gathering.purpose==='stellar' && !opt.fragmentoEstelar)gathering.returning=true;
     if (!!opt.selectedCrafts !== (gathering.purpose === 'listed')) gathering.returning=true;
     if (gathering.purpose === 'listed' && gathering.settings !== listedGatherSettings(opt)) gathering.returning=true;
-    if(gathering.purpose==='combat'&&(!combatManaged.includes(gathering.rid)||!(gathering.rid==='her-11'?opt.offenseTypes:opt.defenseTypes).includes(gathering.tipo)))gathering.returning=true;
-    if(gathering.returning){
-      const origin=gathering.origin;render('Voltando para '+origin.name+'…');await gatherTravel(origin,ticket,true);
-      if(ticket===generation && atGatherZone(origin)){gathering=null;saveGather();gatherLease();render(enabled?'Voltou à hunt original. Retomando produção.':'Desligada. Retorno à hunt original concluído.');originsCheckedAt=Date.now();}
-      return true;
-    }
+    if(gathering.purpose==='combat'&&(v.nucleo?.prof?.id!=='herborista'||!(gathering.rid==='her-11'?opt.offenseTypes:opt.defenseTypes).includes(gathering.tipo)))gathering.returning=true;
+    if(gathering.returning)return finishGatherTrip(ticket);
     if(Date.now()<gathering.settleUntil){render('Busca: aguardando as outras rotas terminarem a ação em andamento…');return true;}
     if(!s?.active || Number(s.active.hp)<=0 || s.fainted || !s.auto?.hunt){render('Busca aguardando Pokémon ativo e caça ligada.');return true;}
     // Mudança manual de hunt respeita a escolha do jogador; a reserva é liberada.
     if(gathering.phase==='hunting' && gathering.destination && !atGatherZone(gathering.destination)){
       if(zoneNow()!==gathering.destination.index){gathering=null;saveGather();gatherLease();render('Busca cancelada: hunt alterada fora da Oficina.');return true;}
-    }
-    if(!opt.selectedCrafts && stellarDemand && stellarPriority && gathering.purpose!=='stellar'){
-      Object.assign(gathering,{rid:stellarDemand.rid,recipe:stellarDemand.name,tipo:null,n:stellarDemand.n,purpose:'stellar',costs:stellarDemand.costs});saveGather();
     }
     let target=null,all=true;
     for(const c of gathering.costs){
@@ -742,26 +743,7 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
         target={...c,zone:zones[0]};break;
       }
     }
-    if(all){
-      if (gathering.purpose === 'listed') {
-        gathering.returning = true;
-        saveGather();
-        render('Insumos da meta reunidos. Voltando à hunt original…');
-        return true;
-      }
-      if(gathering.purpose==='combat'){
-        gathering.costs=[];
-        const next=await nextGatherRecipe(v,ticket);if(ticket!==generation)return true;
-        if(next){Object.assign(gathering,{rid:next.rid,recipe:next.name,tipo:next.tipo,n:next.n,purpose:next.purpose,costs:next.costs});saveGather();render('Continuando a fila de insumos: '+next.name+'…');return true;}
-        gathering.returning=true;saveGather();render('Estoque elemental atendido ou aguardando bancada. Voltando à hunt original…');return true;
-      }
-      if(gathering.purpose==='stellar'){gathering.costs=[];if(stellarDemand){saveGather();render('Insumos da peneira reunidos; aguardando vaga prioritária…');return false;}gathering.returning=true;saveGather();render('Insumos da peneira concluídos. Voltando à hunt original…');return true;}
-      const plan=professionPlan(v,{...opt,craftType:state()?.active?.tmArea},window.P2.dados);
-      if(plan.op){gathering.costs=[];saveGather();render('Insumos reunidos; preenchendo a bancada antes de voltar…');return false;}
-      const next=await nextGatherRecipe(v,ticket);if(ticket!==generation)return true;
-      if(next){Object.assign(gathering,{rid:next.rid,recipe:next.name,tipo:next.tipo,n:next.n,purpose:next.purpose,costs:next.costs});saveGather();render('Continuando a fila de insumos: '+next.name+'…');return true;}
-      gathering.returning=true;saveGather();render('Fila de recursos concluída. Voltando à hunt original…');return true;
-    }
+    if(all)return finishGatherTrip(ticket);
     const destination={index:target.zone.i,name:target.zone.n,furiosa:gatherHasAoE(s)};
     gathering.destination=destination;gathering.phase='travelling';saveGather();
     render('Buscando '+target.id+' · grau '+target.grau+': '+target.tem+'/'+target.qtd+'\n'+destination.name+' · Tier '+target.zone.tier+' · '+(destination.furiosa?'Furiosa (TM AoE)':'Padrão')+(target.zone.shinyOnly?' · depende de shiny':''));
@@ -970,6 +952,7 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
       if(ticket!==generation || account!==owner || !v?.ok)return;
       lastView=v;const focus=v.nucleo?.foco;panel.querySelector('[data-focus]').textContent=focus?'Foco: '+focus.v+'/'+focus.max+' · '+focus.porItem+' por item':'Foco indisponível';professionOptions(v);const p=v.nucleo?.prof;panel.querySelector('[data-prof]').textContent=p?p.nome+' · Nv '+p.nivel:'Sem profissão';
       if((!enabled && !gathering) || suspended)return;
+      if(gathering){await gatherTick(v,ticket);return;}
       const opt=options();
       const stellarNote=panel.querySelector('[data-stellar]');stellarNote.hidden=!opt.fragmentoEstelar;let stellar=null,stellarNeed=false;stellarDemand=null;stellarPriority=false;
       if(enabled && opt.fragmentoEstelar){try{const [origin,t6]=await Promise.all([materialOrigin({id:'fragmento estelar',grau:5},true),materialOrigin({id:'fragmento estelar',grau:6},true)]);if(ticket!==generation || account!==owner || !enabled)return;stellarNeed=Number(t6.tem)<50;stellar=stellarFragmentPlan(v,origin,window.P2.dados,{...opt,stellarT6:t6});stellarDemand=stellar.gatherRecipe || null;stellarPriority=stellar.priority===true;stellarNote.textContent='Fragmento Estelar: '+(stellar.label || stellar.wait);}catch(e){stellarNote.textContent='Fragmento Estelar: aguardando estoque — '+e.message;}}
@@ -979,11 +962,10 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
       const normalView=opt.fragmentoEstelar?structuredClone(v):v;
       if(opt.fragmentoEstelar){normalView.nucleo.prof.receitas=normalView.nucleo.prof.receitas.filter(r=>r.id!=='pes-29' && (!stellarNeed || !opt.gather || opt.selectedCrafts || ![...(r.custo||[]),...(r.tipos||[]).flatMap(t=>t.custo||[])].some(c=>c.id==='fragmento estelar' && Number(c.grau)===5 || ['enchanted gem','semente'].includes(c.id) && Number(c.grau)===2)));const f=normalView.nucleo.prof.fila,keep=Math.max(0,Number(stellar?.reserveSlots)||0);f.livres={vagas:Math.max(0,Number(f.livres?.vagas)||0),espera:Math.max(0,Number(f.livres?.espera)||0)};let reserve=keep;for(const k of ['espera','vagas']){const take=Math.min(f.livres[k],reserve);f.livres[k]-=take;reserve-=take;}}
       const normal=professionPlan(normalView,{...opt,stockManagedRids:combatManaged,craftType:state()?.active?.tmArea},window.P2.dados);
-      const consume=gathering ? null : listedConsumablePlan(v,opt);
+      const consume=listedConsumablePlan(v,opt);
       const plan=normal.op==='coletar'?normal:consume || hourglass || (stellar?.op?stellar:stock.op?stock:normal);
-      if (plan.op !== 'coletar' && (gathering?.purpose === 'listed' ||
-          opt.selectedCrafts && (opt.gather || gathering)) && await gatherTick(normalView,ticket)) return;
-      if(!opt.selectedCrafts && gathering?.purpose !== 'listed' && !(stellarDemand && normal.op==='fazer') && !stellar?.op && !stock.op && !hourglass && !['coletar','expMandar','expAbrir'].includes(plan.op) && (gathering || (stellarDemand || combatDemand || !plan.op) && opt.gather) && await gatherTick(normalView,ticket))return;
+      if (plan.op !== 'coletar' && opt.selectedCrafts && opt.gather && await gatherTick(normalView,ticket)) return;
+      if(!opt.selectedCrafts && !(stellarDemand && normal.op==='fazer') && !stellar?.op && !stock.op && !hourglass && !['coletar','expMandar','expAbrir'].includes(plan.op) && (stellarDemand || combatDemand || !plan.op) && opt.gather && await gatherTick(normalView,ticket))return;
       if(!enabled)return;
       if(!plan.op){render(stellarPriority?stellar.wait:plan.wait);return;}
       if(!allowedOps.has(plan.op) || (plan.args?.foco===true && !['fazer','pedFabricar'].includes(plan.op)) || plan.args?.pagar || plan.args?.confirmo)throw Error('Ação não permitida.');
@@ -1002,7 +984,6 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
       if(!result || result.err || result.precisaPagar || result.precisaConfirmar || result.precisaTipo) {if(result?.err && plantCost){plantSpent-=plantCost;save();}render('Aguardando: '+(result?.err || 'ação não confirmada')+'. Tentará novamente sem desligar.');return;}
       if(result.gold!=null && v.gold!=null && result.gold<v.gold-reserved || result.diamonds!=null && v.diamonds!=null && result.diamonds<v.diamonds){suspended=true;render('Saldo diminuiu durante a ação. Verificação suspensa; desligue e ligue para revisar.');return;}
       if(plantCost && Number.isFinite(result.r?.adubo) && result.r.adubo>=0 && result.r.adubo<reserved){plantSpent-=reserved-result.r.adubo;save();}
-      if(plan.combatStock&&gathering?.purpose==='combat'&&gathering.rid===plan.args.rid&&gathering.tipo===plan.args.tipo){gathering.costs=[];saveGather();}
       render(plan.label+' ✓');lastRead=Date.now()-12000;
     }catch(e){render('Aguardando conexão: '+e.message+'. Continua ligada.');lastRead=Date.now();}
     finally{busy=false;if(ticket!==generation)lastRead=0;}
