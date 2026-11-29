@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke Moon - Oficina Automática
 // @namespace    local.pokemoon.profissoes
-// @version      1.8.1
+// @version      1.8.2
 // @description  Bancada com estoque disponível quando a busca está desligada, prioridade de XP, consumíveis, pedidos, estufa e expedições.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
@@ -38,6 +38,57 @@ function listedConsumablePlan(view, options) {
     }
   }
   return null;
+}
+
+function listedCraftStock(goal, inventory, jobs) {
+  const key = 'p2:' + goal.rid + (goal.tipo ? '@' + goal.tipo : '');
+  const owned = inventory.filter(item => item.chave === key)
+    .reduce((sum, item) => sum + (item.porQ || []).slice(goal.quality).reduce((n, value) => n + (Number(value) || 0), 0), 0);
+  // A craft in progress reserves one unit until its quality is known.
+  const queued = jobs.filter(item => !item.pedido && !item.pedidoId &&
+    (item.chave ? item.chave === key : item.rid === goal.rid && (item.tipo || null) === goal.tipo))
+    .reduce((sum, item) => sum + Math.max(1, Number(item.n) || 1), 0);
+  return {owned, missing:Math.max(0, goal.target - owned - queued)};
+}
+
+function listedCraftChance(recipe, quality, focusSlots, useFocus) {
+  const chance = distribution => (distribution || []).slice(quality)
+    .reduce((sum, value) => sum + (Number(value) || 0), 0);
+  const normal = recipe.fixa != null ? Number(recipe.fixa) >= quality : chance(recipe.chances);
+  const focused = recipe.fixa == null && useFocus && focusSlots > 0 && chance(recipe.chancesFoco) > Number(normal);
+  return {possible:!!(normal || focused), focused:!!focused};
+}
+
+function listedGatherTargets(view, options, catalog) {
+  const p = view?.nucleo?.prof;
+  const inventory = view?.nucleo?.mochila;
+  if (!options.gather || !options.bench || !p || !Array.isArray(inventory)) return [];
+  const jobs = p.fila?.itens || [];
+  const focusCost = Number(view.nucleo.foco?.porItem ?? 10);
+  const focusSlots = focusCost > 0 ? Math.floor((Number(view.nucleo.foco?.v) || 0) / focusCost) : 0;
+  const paid = item => ['gold','diamonds','dinheiro','diamante','preco','taxaCraft'].some(k => Number(item?.[k]) > 0);
+  const targets = [];
+  for (const goal of options.craftGoals || []) {
+    if (goal.prof !== p.id) continue;
+    const recipe = p.receitas?.find(item => item.id === goal.rid);
+    if (!recipe || recipe.trancada || ['bloq','tal','rara'].includes(recipe.estado) || paid(recipe)) continue;
+    const definition = catalog?.profissoes?.[p.id]?.receitas?.find(item => item.id === recipe.id);
+    const typed = recipe.tipo === true || definition?.tipo === true;
+    if (typed !== !!goal.tipo) continue;
+    const variant = goal.tipo ? recipe.tipos?.find(item => item.tipo === goal.tipo) : recipe;
+    if (!variant || paid(variant)) continue;
+    const {missing} = listedCraftStock(goal, inventory, jobs);
+    if (!Number.isInteger(missing) || missing < 1 || missing > 100 ||
+        !listedCraftChance(recipe, goal.quality, focusSlots, options.focus).possible) continue;
+    const costs = (variant.custo || recipe.custo || []).map(cost => ({
+      id:cost.id, grau:Number(cost.grau), qtd:Number(cost.qtd) * missing, tem:Number(cost.tem)
+    }));
+    if (!costs.length || !costs.every(cost => cost.id && !/(gold|diam|dinheiro|money|coin)/i.test(cost.id) &&
+        Number.isSafeInteger(cost.qtd) && cost.qtd > 0 && Number.isInteger(cost.grau) &&
+        cost.grau >= 1 && cost.grau <= 6 && Number.isFinite(cost.tem) && cost.tem >= 0)) continue;
+    targets.push({rid:goal.rid, tipo:goal.tipo, n:missing, name:recipe.nome, purpose:'listed', costs});
+  }
+  return targets;
 }
 
 function professionPlan(v, options = {}, catalog = null) {
@@ -136,20 +187,10 @@ function professionPlan(v, options = {}, catalog = null) {
         const recipe = recipes.find(r => r.id === goal.rid);
         const candidate = choices(recipe, goal.tipo).find(c => c.cap >= 1 && (c.t.tipo || null) === goal.tipo);
         if (!candidate) continue;
-        const key = 'p2:' + goal.rid + (goal.tipo ? '@' + goal.tipo : '');
-        const owned = inventory.filter(item => item.chave === key)
-          .reduce((sum, item) => sum + (item.porQ || []).slice(goal.quality).reduce((n, value) => n + (Number(value) || 0), 0), 0);
-        // Treat pending jobs as potential successes until their results are collected.
-        const queued = items.filter(item => !item.pedido && !item.pedidoId &&
-          (item.chave ? item.chave === key : item.rid === goal.rid && (item.tipo || null) === goal.tipo))
-          .reduce((sum, item) => sum + Math.max(1, Number(item.n) || 1), 0);
-        const missing = goal.target - owned - queued;
+        const {owned, missing} = listedCraftStock(goal, inventory, items);
         if (missing <= 0) continue;
-        const chance = distribution => (distribution || []).slice(goal.quality)
-          .reduce((sum, value) => sum + (Number(value) || 0), 0);
-        const normal = recipe.fixa != null ? Number(recipe.fixa) >= goal.quality : chance(recipe.chances);
-        const focused = recipe.fixa == null && o.focus && focusSlots > 0 && chance(recipe.chancesFoco) > Number(normal);
-        if (!normal && !focused) continue;
+        const {possible, focused} = listedCraftChance(recipe, goal.quality, focusSlots, o.focus);
+        if (!possible) continue;
         const n = Math.floor(Math.min(candidate.cap, missing, focused ? focusSlots : Infinity));
         if (n < 1) continue;
         return {op:'fazer', args:{rid:goal.rid,n,tipo:goal.tipo,foco:!!focused},
@@ -264,6 +305,8 @@ function stellarFragmentUseAllowed(plan){
 'use strict';
 function gatherRecipeCandidates(v,o={}) {
   const p=v?.nucleo?.prof,f=p?.fila;
+  if (o.selectedCrafts) return listedGatherTargets(v, o, o.catalog).filter(recipe =>
+    recipe.costs.some(cost => cost.tem < cost.qtd));
   // This explicit demand is for a bounded sieve batch, even with zero XP or a full queue.
   // It is built by the fixed Stellar Fragment policy, never by an order or URL.
   if(o.fragmentoEstelar && o.stellarPriority){const r=o.stellarGather;return r?.rid==='pes-29' && Number.isInteger(r.n) && r.n>=1 && r.n<=50 && r.purpose==='stellar' && Array.isArray(r.costs) && r.costs.length===2 && r.costs.every(c=>c.grau===2 && ((c.id==='enchanted gem' && c.qtd===13*r.n) || (c.id==='semente' && c.qtd===5*r.n))) && new Set(r.costs.map(c=>c.id)).size===2?[r]:[];}
@@ -490,8 +533,8 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
   }
   async function nextGatherRecipe(v,ticket){
     const s=state(),allowed=await window.IPM_HUNTS.liberadas();
-    for(const recipe of gatherRecipeCandidates(v,{...options(),stellarGather:stellarDemand,stellarPriority,combatGather:combatDemand,stockManagedRids:combatManaged})){const costs=[];let possible=true;
-      for(const c of recipe.costs){if(c.tem>=c.qtd){costs.push(c);continue;}const origin=await materialOrigin(c,true),zones=gatherEligibleZones(origin,huntCatalog,allowed,s.player.level);if(!zones.length){possible=false;break;}costs.push({...c,tem:Number(origin.tem)||0});}
+    for(const recipe of gatherRecipeCandidates(v,{...options(),catalog:window.P2.dados,stellarGather:stellarDemand,stellarPriority,combatGather:combatDemand,stockManagedRids:combatManaged})){const costs=[];let possible=true;
+      for(const c of recipe.costs){if(c.tem>=c.qtd){costs.push(c);continue;}const origin=await materialOrigin(c,true),zones=gatherEligibleZones(origin,huntCatalog,allowed,s.player.level);if(Number(origin.tem)<c.qtd && !zones.length){possible=false;break;}costs.push({...c,tem:Number(origin.tem)||0});}
       if(ticket!==generation || !enabled || !options().gather)return null;if(possible && costs.some(c=>c.tem<c.qtd))return {...recipe,costs};
     }return null;
   }
@@ -522,8 +565,7 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
     if(!atGatherZone(z))throw Error('Chegada ainda não confirmada; verificará novamente.');
   }
   async function gatherTick(v,ticket){
-    const opt={...options(),stellarGather:stellarDemand,stellarPriority,combatGather:combatDemand,stockManagedRids:combatManaged},s=state();
-    if(opt.selectedCrafts) opt.gather=false;
+    const opt={...options(),catalog:window.P2.dados,stellarGather:stellarDemand,stellarPriority,combatGather:combatDemand,stockManagedRids:combatManaged},s=state();
     if(observeGatherShiny()){if(gathering)gatherLease();render('Shiny na hunt: aguardando finalizar a captura antes de viajar.');return true;}
     if(!gathering){
       if(!enabled || !opt.gather || Date.now()-originsCheckedAt<60000)return false;
@@ -535,23 +577,29 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
       if(!Array.isArray(huntCatalog))throw Error('Catálogo de hunts inválido.');
       if(!huntCatalog.some(z=>z.i===zoneNow() && !z.boss && !z.chefe && !z.luta && !z.bossId))return false;
       const allowed=await window.IPM_HUNTS.liberadas();if(!(allowed instanceof Set))throw Error('Hunts liberadas indisponíveis.');
+      let unavailable=null;
       for(const recipe of candidates.slice(0,12)){
         const costs=[];let possible=true;
         for(const c of recipe.costs){if(c.tem>=c.qtd){costs.push(c);continue;}
-          const origin=await materialOrigin(c),zones=gatherEligibleZones(origin,huntCatalog,allowed,s.player.level);
-          if(!zones.length){possible=false;break;}costs.push({...c,zones:zones.map(z=>({index:z.i,name:z.n,shinyOnly:z.shinyOnly}))});
+          const origin=await materialOrigin(c, opt.selectedCrafts),zones=gatherEligibleZones(origin,huntCatalog,allowed,s.player.level);
+          if(!zones.length && !(opt.selectedCrafts && Number(origin.tem)>=c.qtd)){unavailable=c;possible=false;break;}
+          costs.push(c);
         }
         if(ticket!==generation || !enabled || !options().gather)return true;
         if(!possible)continue;
         gathering={origin:{index:zoneNow(),furiosa:s.inst?.furiosa===true,name:s.inst?.nome||s.zone?.name||'hunt original'},rid:recipe.rid,recipe:recipe.name,tipo:recipe.tipo,n:recipe.n,purpose:recipe.purpose,costs,started:Date.now(),settleUntil:Date.now()+17000,phase:'preparing',destination:null};
         saveGather();gatherLease();render('Busca de insumos: pausando temporariamente as outras rotas…');return true;
       }
-      render('Busca: nenhum craft com todos os insumos faltantes disponíveis em hunts liberadas. Bosses ignorados.');return true;
+      if(opt.selectedCrafts && !unavailable)return false;
+      render(opt.selectedCrafts
+        ? 'Sem hunt liberada para '+unavailable.id+' · grau '+unavailable.grau+'. Bosses ignorados.'
+        : 'Busca: nenhum craft com todos os insumos faltantes disponíveis em hunts liberadas. Bosses ignorados.');return true;
     }
     gatherLease();
     if(!huntCatalog)huntCatalog=(await gatherRead('/api/hunts')).zonas;
     if(ticket!==generation)return true;
     if(!enabled || !opt.gather || gathering.purpose==='stellar' && !opt.fragmentoEstelar)gathering.returning=true;
+    if (!!opt.selectedCrafts !== (gathering.purpose === 'listed')) gathering.returning=true;
     if(gathering.purpose==='combat'&&(!combatManaged.includes(gathering.rid)||!(gathering.rid==='her-11'?opt.offenseTypes:opt.defenseTypes).includes(gathering.tipo)))gathering.returning=true;
     if(gathering.returning){
       const origin=gathering.origin;render('Voltando para '+origin.name+'…');await gatherTravel(origin,ticket);
@@ -565,7 +613,13 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
     if(gathering.phase==='hunting' && gathering.destination && !atGatherZone(gathering.destination)){
       if(zoneNow()!==gathering.destination.index){gathering=null;saveGather();gatherLease();render('Busca cancelada: hunt alterada fora da Oficina.');return true;}
     }
-    if(stellarDemand && stellarPriority && gathering.purpose!=='stellar'){
+    if (gathering.purpose === 'listed') {
+      const current = listedGatherTargets(v, opt, opt.catalog).find(recipe =>
+        recipe.rid === gathering.rid && recipe.tipo === gathering.tipo);
+      gathering.costs = current?.costs || [];
+      if (current) gathering.n = current.n;
+    }
+    if(!opt.selectedCrafts && stellarDemand && stellarPriority && gathering.purpose!=='stellar'){
       Object.assign(gathering,{rid:stellarDemand.rid,recipe:stellarDemand.name,tipo:null,n:stellarDemand.n,purpose:'stellar',costs:stellarDemand.costs});saveGather();
     }
     let target=null,all=true;
@@ -598,7 +652,7 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
     gathering.phase='hunting';saveGather();return true;
   }
   const panel=document.createElement('section');panel.id='ipm-auto-prof';panel.className='moon-panel';moonPanelTheme();
-  panel.innerHTML=`<div class="moon-head" data-handle><span data-icon></span><span class="moon-title">Oficina Automática<span class="moon-dot"></span></span><button data-close title="Fechar painel">×</button></div><div class="moon-body"><div class="moon-state"><span data-mode>Desligada</span><span data-prof>Detectando profissão…</span></div><p class="moon-note">Prioriza XP. Busca desligada: usa o estoque, mesmo sem XP, sem trocar de hunt.</p><label class="moon-line">Bancada e coleta<input type="checkbox" data-opt="bench" checked></label><label class="moon-line" title="Melhora a qualidade usando o Foco disponível; continua sem Foco quando acabar.">Usar Foco automaticamente<input type="checkbox" data-opt="focus" checked></label><label class="moon-line">Pedidos de NPC<input type="checkbox" data-opt="npc" checked></label><label class="moon-line">Pedidos de jogadores<input type="checkbox" data-opt="public" checked></label><label class="moon-line">Estufa · plantio sem teto<input type="checkbox" data-opt="garden" checked></label><label class="moon-line">Expedições automáticas<input type="checkbox" data-opt="exped" checked></label><label class="moon-line" data-route-row>Rota da expedição<select data-route><option value="media">Caverna de Cristal</option></select></label><label class="moon-line">Usar Mapa Antigo<input type="checkbox" data-opt="expedMap" checked></label><label class="moon-line">Buscar insumos nas hunts<input type="checkbox" data-opt="gather" title="Desligado: fabrica com os materiais disponíveis; se não houver receita com XP, usa receitas sem XP. Não busca recursos em hunts."></label><label class="moon-line" title="Mantém 50 Fragmentos Estelares T6. Enfileira peneiras em lote e preenche o restante com crafts normais. Fabrica Peneira Fina quando possível, mesmo sem XP, sem comprar itens nem usar chaves. Com Buscar insumos nas hunts ligado, busca Fada T2 e Semente T2.">Fabricar Fragmento Estelar?<input type="checkbox" data-opt="fragmentoEstelar"></label><div class="moon-note" data-stellar hidden></div><button class="moon-go" data-toggle>Ligar automação</button><div class="moon-detail" role="status" data-status>Começa desligada. Sua escolha fica salva por personagem.</div><div class="moon-foot">Sem compras de itens, diamantes ou pontos de talento.<br>Dinheiro para adubo e provisões de expedição; sem teto acumulado.<br><span data-focus>Foco: aguardando dados</span><br><span data-budget>Adubo gasto: $0</span></div></div>`;
+  panel.innerHTML=`<div class="moon-head" data-handle><span data-icon></span><span class="moon-title">Oficina Automática<span class="moon-dot"></span></span><button data-close title="Fechar painel">×</button></div><div class="moon-body"><div class="moon-state"><span data-mode>Desligada</span><span data-prof>Detectando profissão…</span></div><p class="moon-note">Prioriza XP. Busca desligada: usa o estoque, mesmo sem XP, sem trocar de hunt.</p><label class="moon-line">Bancada e coleta<input type="checkbox" data-opt="bench" checked></label><label class="moon-line" title="Melhora a qualidade usando o Foco disponível; continua sem Foco quando acabar.">Usar Foco automaticamente<input type="checkbox" data-opt="focus" checked></label><label class="moon-line">Pedidos de NPC<input type="checkbox" data-opt="npc" checked></label><label class="moon-line">Pedidos de jogadores<input type="checkbox" data-opt="public" checked></label><label class="moon-line">Estufa · plantio sem teto<input type="checkbox" data-opt="garden" checked></label><label class="moon-line">Expedições automáticas<input type="checkbox" data-opt="exped" checked></label><label class="moon-line" data-route-row>Rota da expedição<select data-route><option value="media">Caverna de Cristal</option></select></label><label class="moon-line">Usar Mapa Antigo<input type="checkbox" data-opt="expedMap" checked></label><label class="moon-line">Buscar insumos nas hunts<input type="checkbox" data-opt="gather" title="Desligado: fabrica com os materiais disponíveis; se não houver receita com XP, usa receitas sem XP. Não busca recursos em hunts."></label><label class="moon-line" title="Mantém 50 Fragmentos Estelares T6. Enfileira peneiras em lote e preenche o restante com crafts normais. Fabrica Peneira Fina quando possível, mesmo sem XP, sem comprar itens nem usar chaves. Com Buscar insumos nas hunts ligado, busca Fada T2 e Semente T2.">Fabricar Fragmento Estelar<input type="checkbox" data-opt="fragmentoEstelar"></label><div class="moon-note" data-stellar hidden></div><button class="moon-go" data-toggle>Ligar automação</button><div class="moon-detail" role="status" data-status>Começa desligada. Sua escolha fica salva por personagem.</div><div class="moon-foot">Sem compras de itens, diamantes ou pontos de talento.<br>Dinheiro para adubo e provisões de expedição; sem teto acumulado.<br><span data-focus>Foco: aguardando dados</span><br><span data-budget>Adubo gasto: $0</span></div></div>`;
   function hammerIcon(){const c=document.createElement('canvas');c.width=c.height=32;c.style.imageRendering='pixelated';const g=c.getContext('2d'),im=new Image();im.onload=()=>{if(g){g.imageSmoothingEnabled=false;g.drawImage(im,0,0,32,32);}};im.src='data:image/png;base64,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';return c;}
   panel.querySelector('[data-icon]').replaceWith(hammerIcon());document.body.appendChild(panel);
   addMoonDockButton('profissoes','Oficina Automática — Martelo',hammerIcon(),panel);
@@ -612,7 +666,7 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
     <label class="moon-line">Usar lista de receitas<input type="checkbox" data-opt="selectedCrafts"></label>
     <div data-craft-goals hidden>
       <div class="prof-stock-add"><select data-craft-recipe aria-label="Receita"></select><button type="button" data-craft-add>Adicionar</button></div>
-    <div class="moon-note">Meta na mochila. Busca da bancada pausada neste modo.</div>
+    <div class="moon-note">Meta na mochila. Com a busca ligada, procura os insumos que faltam para a meta.</div>
       <div data-craft-list data-stock-list></div>
     </div>`);
   const craftPanel = panel.querySelector('[data-craft-goals]');
@@ -679,18 +733,21 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
       };
       const recipe = craftRecipeOptions(lastView).find(entry => craftKey(entry) === craftKey(goal));
       const definition = window.P2?.dados?.profissoes?.[profession]?.receitas?.find(item => item.id === goal.rid);
-      row.append(label,target,quality,remove);
+      row.append(label,target,quality);
       if (recipe && ['utilidade', 'combate'].includes(definition?.slot)) {
         const use = document.createElement('label');
-        use.style.flexBasis = '100%';
+        use.style.cssText = 'display:grid;justify-items:center;gap:2px';
         use.title = 'Usa a melhor qualidade disponível que atenda à meta, em um slot livre.';
         const checkbox = document.createElement('input');
         checkbox.type = 'checkbox';
         checkbox.checked = goal.autoUse === true;
+        checkbox.style.margin = '0';
+        checkbox.setAttribute('aria-label', 'Usar ' + goal.label);
         checkbox.onchange = () => { goal.autoUse = checkbox.checked; craftGoalsChanged(); };
-        use.append(checkbox, ' Usar item/consumível');
+        use.append('Usar', checkbox);
         row.append(use);
       }
+      row.append(remove);
       craftList.append(row);
     }
     if (!craftList.children.length) craftList.textContent = 'Nenhuma receita adicionada.';
@@ -755,14 +812,14 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
       if(ticket!==generation || account!==owner || !v?.ok)return;
       lastView=v;const focus=v.nucleo?.foco;panel.querySelector('[data-focus]').textContent=focus?'Foco: '+focus.v+'/'+focus.max+' · '+focus.porItem+' por item':'Foco indisponível';professionOptions(v);const p=v.nucleo?.prof;panel.querySelector('[data-prof]').textContent=p?p.nome+' · Nv '+p.nivel:'Sem profissão';
       if((!enabled && !gathering) || suspended)return;
-      const opt=options(); if(opt.selectedCrafts) opt.gather=false;
+      const opt=options();
       const stellarNote=panel.querySelector('[data-stellar]');stellarNote.hidden=!opt.fragmentoEstelar;let stellar=null,stellarNeed=false;stellarDemand=null;stellarPriority=false;
       if(enabled && opt.fragmentoEstelar){try{const [origin,t6]=await Promise.all([materialOrigin({id:'fragmento estelar',grau:5},true),materialOrigin({id:'fragmento estelar',grau:6},true)]);if(ticket!==generation || account!==owner || !enabled)return;stellarNeed=Number(t6.tem)<50;stellar=stellarFragmentPlan(v,origin,window.P2.dados,{...opt,stellarT6:t6});stellarDemand=stellar.gatherRecipe || null;stellarPriority=stellar.priority===true;stellarNote.textContent='Fragmento Estelar: '+(stellar.label || stellar.wait);}catch(e){stellarNote.textContent='Fragmento Estelar: aguardando estoque — '+e.message;}}
       const stock=combatStockPlan(v,opt,window.P2.dados);combatDemand=stock.gatherRecipe||null;combatManaged=stock.managedRids||[];
       panel.querySelector('[data-stock-status]').textContent=stock.label||stock.wait||'Selecione os elementos que deseja fabricar.';
       const hourglass=professionHourglassPlan(v,opt);
       const normalView=opt.fragmentoEstelar?structuredClone(v):v;
-      if(opt.fragmentoEstelar){normalView.nucleo.prof.receitas=normalView.nucleo.prof.receitas.filter(r=>r.id!=='pes-29' && (!stellarNeed || !opt.gather || ![...(r.custo||[]),...(r.tipos||[]).flatMap(t=>t.custo||[])].some(c=>c.id==='fragmento estelar' && Number(c.grau)===5 || ['enchanted gem','semente'].includes(c.id) && Number(c.grau)===2)));const f=normalView.nucleo.prof.fila,keep=Math.max(0,Number(stellar?.reserveSlots)||0);f.livres={vagas:Math.max(0,Number(f.livres?.vagas)||0),espera:Math.max(0,Number(f.livres?.espera)||0)};let reserve=keep;for(const k of ['espera','vagas']){const take=Math.min(f.livres[k],reserve);f.livres[k]-=take;reserve-=take;}}
+      if(opt.fragmentoEstelar){normalView.nucleo.prof.receitas=normalView.nucleo.prof.receitas.filter(r=>r.id!=='pes-29' && (!stellarNeed || !opt.gather || opt.selectedCrafts || ![...(r.custo||[]),...(r.tipos||[]).flatMap(t=>t.custo||[])].some(c=>c.id==='fragmento estelar' && Number(c.grau)===5 || ['enchanted gem','semente'].includes(c.id) && Number(c.grau)===2)));const f=normalView.nucleo.prof.fila,keep=Math.max(0,Number(stellar?.reserveSlots)||0);f.livres={vagas:Math.max(0,Number(f.livres?.vagas)||0),espera:Math.max(0,Number(f.livres?.espera)||0)};let reserve=keep;for(const k of ['espera','vagas']){const take=Math.min(f.livres[k],reserve);f.livres[k]-=take;reserve-=take;}}
       const normal=professionPlan(normalView,{...opt,stockManagedRids:combatManaged,craftType:state()?.active?.tmArea},window.P2.dados);
       const consume=listedConsumablePlan(v,opt);
       const plan=normal.op==='coletar'?normal:consume || hourglass || (stellar?.op?stellar:stock.op?stock:normal);
