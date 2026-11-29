@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke Moon - Oficina Automática
 // @namespace    local.pokemoon.profissoes
-// @version      1.8.0
+// @version      1.8.1
 // @description  Bancada com estoque disponível quando a busca está desligada, prioridade de XP, consumíveis, pedidos, estufa e expedições.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
@@ -10,6 +10,36 @@
 // ==/UserScript==
 
 (()=>{'use strict';if(document.getElementById('ipm-auto-prof'))return;
+function listedConsumablePlan(view, options) {
+  const profession = view?.nucleo?.prof?.id;
+  const consumables = view?.cons;
+  if (!options.selectedCrafts || !profession || !consumables) return null;
+
+  for (const goal of options.craftGoals || []) {
+    if (goal.prof !== profession || goal.autoUse !== true) continue;
+    const key = 'p2:' + goal.rid + (goal.tipo ? '@' + goal.tipo : '');
+    for (const category of ['utilidade', 'combate']) {
+      const slots = consumables.cats?.[category]?.slots || [];
+      const items = consumables.mochila?.[category] || [];
+      if (!Array.isArray(slots) || !Array.isArray(items)) continue;
+      if (slots.some(slot => slot.at?.chave === key || slot.fila?.some(item => item.chave === key))) continue;
+      const slot = slots.find(slot => !slot.trava && !slot.at &&
+        !slot.fila?.length && Number.isInteger(slot.i));
+      if (!slot) continue;
+      const best = items.filter(item => item.chave === key && Number(item.n) > 0 &&
+        Number.isInteger(item.q) && item.q >= goal.quality && item.q <= 4)
+        .reduce((top, item) => !top || item.q > top.q ? item : top, null);
+      if (!best) continue;
+      return {
+        op: 'consLigar',
+        args: {chave:key, q:best.q, n:1, cat:category, slot:slot.i},
+        label: 'Ativando ' + (best.nome || goal.label) + ' · ' + craftQualities[best.q]
+      };
+    }
+  }
+  return null;
+}
+
 function professionPlan(v, options = {}, catalog = null) {
   const p = v?.nucleo?.prof;
   if (!p || !['engenheiro','herborista','pesquisador'].includes(p.id)) return {wait:'Escolha sua profissão no jogo.'};
@@ -582,7 +612,7 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
     <label class="moon-line">Usar lista de receitas<input type="checkbox" data-opt="selectedCrafts"></label>
     <div data-craft-goals hidden>
       <div class="prof-stock-add"><select data-craft-recipe aria-label="Receita"></select><button type="button" data-craft-add>Adicionar</button></div>
-      <div class="moon-note">Meta na mochila. Busca da bancada pausada neste modo.</div>
+    <div class="moon-note">Meta na mochila. Busca da bancada pausada neste modo.</div>
       <div data-craft-list data-stock-list></div>
     </div>`);
   const craftPanel = panel.querySelector('[data-craft-goals]');
@@ -647,7 +677,20 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
         drawCraftList();
         craftGoalsChanged();
       };
+      const recipe = craftRecipeOptions(lastView).find(entry => craftKey(entry) === craftKey(goal));
+      const definition = window.P2?.dados?.profissoes?.[profession]?.receitas?.find(item => item.id === goal.rid);
       row.append(label,target,quality,remove);
+      if (recipe && ['utilidade', 'combate'].includes(definition?.slot)) {
+        const use = document.createElement('label');
+        use.style.flexBasis = '100%';
+        use.title = 'Usa a melhor qualidade disponível que atenda à meta, em um slot livre.';
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = goal.autoUse === true;
+        checkbox.onchange = () => { goal.autoUse = checkbox.checked; craftGoalsChanged(); };
+        use.append(checkbox, ' Usar item/consumível');
+        row.append(use);
+      }
       craftList.append(row);
     }
     if (!craftList.children.length) craftList.textContent = 'Nenhuma receita adicionada.';
@@ -702,7 +745,7 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
   toggle.onclick=()=>{bind();if(!owner){render('Aguarde o personagem carregar.');return;}enabled=!enabled;generation++;suspended=false;save();render(enabled?'Ligada: verificando profissão e insumos…':'Desligada manualmente. Itens já na bancada continuam no jogo.');if(gathering && !enabled){gathering.returning=true;saveGather();}if(enabled || gathering){lastRead=0;void tick();}};
   inputs.forEach(i=>i.onchange=()=>{if(i===craftMode)updateCraftMenu(lastView);save();generation++;suspended=false;lastRead=0;void tick();});
 
-  const allowedOps=new Set(['fazer','coletar','pedNpc','pedAceitar','pedFabricar','pedEntregar','estufaColher','estufaPlantar','estufaViva','expMandar','expAbrir','usar']);
+  const allowedOps=new Set(['fazer','coletar','pedNpc','pedAceitar','pedFabricar','pedEntregar','estufaColher','estufaPlantar','estufaViva','expMandar','expAbrir','usar','consLigar']);
   async function tick(){
     bind();observeGatherShiny();if(busy || !owner || !window.P2?.ligado?.())return;
     if(Date.now()-lastRead < (enabled || gathering?15000:60000))return;
@@ -721,7 +764,8 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
       const normalView=opt.fragmentoEstelar?structuredClone(v):v;
       if(opt.fragmentoEstelar){normalView.nucleo.prof.receitas=normalView.nucleo.prof.receitas.filter(r=>r.id!=='pes-29' && (!stellarNeed || !opt.gather || ![...(r.custo||[]),...(r.tipos||[]).flatMap(t=>t.custo||[])].some(c=>c.id==='fragmento estelar' && Number(c.grau)===5 || ['enchanted gem','semente'].includes(c.id) && Number(c.grau)===2)));const f=normalView.nucleo.prof.fila,keep=Math.max(0,Number(stellar?.reserveSlots)||0);f.livres={vagas:Math.max(0,Number(f.livres?.vagas)||0),espera:Math.max(0,Number(f.livres?.espera)||0)};let reserve=keep;for(const k of ['espera','vagas']){const take=Math.min(f.livres[k],reserve);f.livres[k]-=take;reserve-=take;}}
       const normal=professionPlan(normalView,{...opt,stockManagedRids:combatManaged,craftType:state()?.active?.tmArea},window.P2.dados);
-      const plan=normal.op==='coletar'?normal:hourglass|| (stellar?.op?stellar:stock.op?stock:normal);
+      const consume=listedConsumablePlan(v,opt);
+      const plan=normal.op==='coletar'?normal:consume || hourglass || (stellar?.op?stellar:stock.op?stock:normal);
       if(!(stellarDemand && normal.op==='fazer') && !stellar?.op && !stock.op && !hourglass && !['coletar','expMandar','expAbrir'].includes(plan.op) && (gathering || (stellarDemand || combatDemand || !plan.op) && opt.gather) && await gatherTick(normalView,ticket))return;
       if(!enabled)return;
       if(!plan.op){render(stellarPriority?stellar.wait:plan.wait);return;}
