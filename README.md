@@ -14,6 +14,8 @@ O pacote não inclui contas, senhas, sessões, preferências nem logs do criador
 
 ## Scripts
 
+- [Instalar AutoPokelog 0.3.0](https://raw.githubusercontent.com/panicguy/idlepokemoon/main/PokeMoon-AutoPokelog.user.js) — completa as metas de abates da Pokédex por espécie.
+
 - [Instalar Rota Evolutiva 1.0.0](https://raw.githubusercontent.com/panicguy/idlepokemoon/main/PokeMoon-Rota-Evolutiva-KimJongDudu.user.js)
 - [Instalar AutoCatch 1.5.3](https://raw.githubusercontent.com/panicguy/idlepokemoon/main/PokeMoon-AutoCatch-KimJongDudu.user.js)
 - [Instalar AutoRefill 1.3.0](https://raw.githubusercontent.com/panicguy/idlepokemoon/main/PokeMoon-AutoRefill-KimJongDudu.user.js)
