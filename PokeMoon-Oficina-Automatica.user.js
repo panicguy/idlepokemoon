@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke Moon - Oficina Automática
 // @namespace    local.pokemoon.profissoes
-// @version      1.8.6
+// @version      1.8.7
 // @description  Bancada com estoque disponível quando a busca está desligada, prioridade de XP, consumíveis, pedidos, estufa e expedições.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
@@ -59,10 +59,10 @@ function listedCraftChance(recipe, quality, focusSlots, useFocus) {
   return {possible:!!(normal || focused), focused:!!focused};
 }
 
-function listedGatherTargets(view, options, catalog) {
+function listedGatherTargets(view, options, catalog, reserveForCraft = false) {
   const p = view?.nucleo?.prof;
   const inventory = view?.nucleo?.mochila;
-  if (!options.gather || !options.bench || !p || !Array.isArray(inventory)) return [];
+  if (!(options.gather || reserveForCraft) || !options.bench || !p || !Array.isArray(inventory)) return [];
   const jobs = p.fila?.itens || [];
   const focusCost = Number(view.nucleo.foco?.porItem ?? 10);
   const focusSlots = focusCost > 0 ? Math.floor((Number(view.nucleo.foco?.v) || 0) / focusCost) : 0;
@@ -78,9 +78,9 @@ function listedGatherTargets(view, options, catalog) {
     const variant = goal.tipo ? recipe.tipos?.find(item => item.tipo === goal.tipo) : recipe;
     if (!variant || paid(variant)) continue;
     const {owned, missing} = listedCraftStock(goal, inventory, jobs);
-    if (owned > Math.min(5, goal.target - 1)) continue;
+    if (!reserveForCraft && owned > Math.min(5, goal.target - 1)) continue;
     if (!Number.isInteger(missing) || missing < 1 || missing > 100 ||
-        !listedCraftChance(recipe, goal.quality, focusSlots, options.focus).possible) continue;
+        (!reserveForCraft && !listedCraftChance(recipe, goal.quality, focusSlots, options.focus).possible)) continue;
     const costs = (variant.custo || recipe.custo || []).map(cost => ({
       id:cost.id, grau:Number(cost.grau), qtd:Number(cost.qtd) * missing, tem:Number(cost.tem)
     }));
@@ -182,8 +182,7 @@ function professionPlan(v, options = {}, catalog = null) {
     if (o.bench && o.selectedCrafts) {
       const goals = o.craftGoals?.filter(goal => goal.prof === p.id) || [];
       const inventory = v.nucleo.mochila;
-      if (!goals.length) return {wait:'Adicione receitas à lista de produção.'};
-      if (!Array.isArray(inventory)) return {wait:'Aguardando estoque da bancada.'};
+      if (goals.length && !Array.isArray(inventory)) return {wait:'Aguardando estoque da bancada.'};
       for (const goal of goals) {
         const recipe = recipes.find(r => r.id === goal.rid);
         const candidate = choices(recipe, goal.tipo).find(c => c.cap >= 1 && (c.t.tipo || null) === goal.tipo);
@@ -197,14 +196,32 @@ function professionPlan(v, options = {}, catalog = null) {
         return {op:'fazer', args:{rid:goal.rid,n,tipo:goal.tipo,foco:!!focused},
           label:'Estoque: ' + recipe.nome + ' · ' + owned + '/' + goal.target + (focused ? ' · com Foco' : '')};
       }
-      return {wait:'Receitas escolhidas: estoque, fila, materiais ou qualidade aguardando.'};
     }
-    // Busca desligada limita viagens, não a produção com o estoque existente.
-    // Pedidos e receitas com XP continuam à frente do preenchimento sem XP.
-    if(o.bench && o.gather===false) {
-      const list=recipes.flatMap(r=>choices(r)).filter(c=>!(o.stockManagedRids||[]).includes(c.r.id) && c.cap>0 && Number(c.r.xp?.vFim ?? c.r.xp?.v)===0 && Number(c.r.tempo?.fim)>0);
-      list.sort((a,b)=>a.r.tempo.fim-b.r.tempo.fim || b.r.nivel-a.r.nivel || String(a.r.id).localeCompare(String(b.r.id)));
-      if(list.length) return craft(list[0],list[0].cap,'Enchendo fila com estoque · sem XP: '+list[0].r.nome);
+    if (o.bench) {
+      const listed = o.selectedCrafts ? (o.craftGoals || []).filter(goal => goal.prof === p.id) : [];
+      const reserved = new Map();
+      const materialKey = cost => cost.id + '@' + Number(cost.grau);
+      for (const target of o.selectedCrafts ? listedGatherTargets(v,o,catalog,true) : []) {
+        for (const cost of target.costs) {
+          const key = materialKey(cost);
+          reserved.set(key, (reserved.get(key) || 0) + cost.qtd);
+        }
+      }
+      const xp = recipe => Number(recipe.xp?.vFim ?? recipe.xp?.v) || 0;
+      const list = recipes.flatMap(r=>choices(r))
+        .filter(c=>!(o.stockManagedRids||[]).includes(c.r.id) && !listed.some(goal=>goal.rid===c.r.id) && Number(c.r.tempo?.fim)>0)
+        .map(c=>{
+          let cap = c.cap;
+          for (const cost of c.t.custo || c.r.custo || []) {
+            const reserve = reserved.get(materialKey(cost));
+            if (reserve) cap = Math.min(cap,Math.floor((Number(cost.tem)-reserve)/Number(cost.qtd)));
+          }
+          return {...c,cap};
+        })
+        .filter(c=>c.cap>0)
+        .sort((a,b)=>xp(b.r)-xp(a.r) || a.r.tempo.fim-b.r.tempo.fim || b.r.nivel-a.r.nivel || String(a.r.id).localeCompare(String(b.r.id)));
+      if (list.length) return {...craft(list[0],list[0].cap,'Enchendo fila com estoque: '+list[0].r.nome),fallback:true};
+      if (o.selectedCrafts && listed.length) return {wait:'Receitas escolhidas: aguardando insumos ou qualidade. Sem receita extra disponível.'};
     }
   }
   const garden=v.estufa?.pode && o.garden && (v.estufa.cant || []).some(c=>c.vazio) && !(Number(v.estufa.adubo?.gratisHoje)>0) && v.estufa.adubo?.porGrau>0;
@@ -965,7 +982,7 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
       const consume=listedConsumablePlan(v,opt);
       const plan=normal.op==='coletar'?normal:consume || hourglass || (stellar?.op?stellar:stock.op?stock:normal);
       if (plan.op !== 'coletar' && opt.selectedCrafts && opt.gather && await gatherTick(normalView,ticket)) return;
-      if(!opt.selectedCrafts && !(stellarDemand && normal.op==='fazer') && !stellar?.op && !stock.op && !hourglass && !['coletar','expMandar','expAbrir'].includes(plan.op) && (stellarDemand || combatDemand || !plan.op) && opt.gather && await gatherTick(normalView,ticket))return;
+      if(!opt.selectedCrafts && !(stellarDemand && normal.op==='fazer' && !normal.fallback) && !stellar?.op && !stock.op && !hourglass && !['coletar','expMandar','expAbrir'].includes(plan.op) && (stellarDemand || combatDemand || !plan.op || plan.fallback) && opt.gather && await gatherTick(normalView,ticket))return;
       if(!enabled)return;
       if(!plan.op){render(stellarPriority?stellar.wait:plan.wait);return;}
       if(!allowedOps.has(plan.op) || (plan.args?.foco===true && !['fazer','pedFabricar'].includes(plan.op)) || plan.args?.pagar || plan.args?.confirmo)throw Error('Ação não permitida.');
