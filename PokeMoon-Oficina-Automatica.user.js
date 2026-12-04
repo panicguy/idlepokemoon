@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke Moon - Oficina Automática
 // @namespace    local.pokemoon.profissoes
-// @version      1.8.7
+// @version      1.8.8
 // @description  Bancada com estoque disponível quando a busca está desligada, prioridade de XP, consumíveis, pedidos, estufa e expedições.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
@@ -179,7 +179,7 @@ function professionPlan(v, options = {}, catalog = null) {
       if(!x.meu && !x.aceito && x.pode && !x.res && c?.cap>=x.n && quality(c.r,x.qmin || 0,x.n) && duration>0 && wait+duration*x.n < Number(x.resta)*0.8)
         return {op:'pedAceitar',args:{id:x.id},label:'Aceitando pedido com insumos e prazo'};
     }
-    if (o.bench && o.selectedCrafts) {
+    if (o.bench && o.selectedCrafts && !o.gatheringCosts) {
       const goals = o.craftGoals?.filter(goal => goal.prof === p.id) || [];
       const inventory = v.nucleo.mochila;
       if (goals.length && !Array.isArray(inventory)) return {wait:'Aguardando estoque da bancada.'};
@@ -206,6 +206,10 @@ function professionPlan(v, options = {}, catalog = null) {
           const key = materialKey(cost);
           reserved.set(key, (reserved.get(key) || 0) + cost.qtd);
         }
+      }
+      for (const cost of o.gatheringCosts || []) {
+        const key = materialKey(cost);
+        reserved.set(key,Math.max(reserved.get(key) || 0,cost.qtd));
       }
       const xp = recipe => Number(recipe.xp?.vFim ?? recipe.xp?.v) || 0;
       const list = recipes.flatMap(r=>choices(r))
@@ -969,8 +973,17 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
       if(ticket!==generation || account!==owner || !v?.ok)return;
       lastView=v;const focus=v.nucleo?.foco;panel.querySelector('[data-focus]').textContent=focus?'Foco: '+focus.v+'/'+focus.max+' · '+focus.porItem+' por item':'Foco indisponível';professionOptions(v);const p=v.nucleo?.prof;panel.querySelector('[data-prof]').textContent=p?p.nome+' · Nv '+p.nivel:'Sem profissão';
       if((!enabled && !gathering) || suspended)return;
-      if(gathering){await gatherTick(v,ticket);return;}
       const opt=options();
+      let gatherRefill=null;
+      if(gathering){
+        await gatherTick(v,ticket);
+        if(ticket!==generation || !enabled || !opt.bench || !opt.selectedCrafts ||
+            gathering?.purpose!=='listed' || gathering.returning || gathering.phase!=='hunting')return;
+        gatherRefill=professionPlan(v,{
+          ...opt,npc:false,public:false,garden:false,exped:false,gatheringCosts:gathering.costs
+        },window.P2.dados);
+        if(!gatherRefill.op)return;
+      }
       const stellarNote=panel.querySelector('[data-stellar]');stellarNote.hidden=!opt.fragmentoEstelar;let stellar=null,stellarNeed=false;stellarDemand=null;stellarPriority=false;
       if(enabled && opt.fragmentoEstelar){try{const [origin,t6]=await Promise.all([materialOrigin({id:'fragmento estelar',grau:5},true),materialOrigin({id:'fragmento estelar',grau:6},true)]);if(ticket!==generation || account!==owner || !enabled)return;stellarNeed=Number(t6.tem)<50;stellar=stellarFragmentPlan(v,origin,window.P2.dados,{...opt,stellarT6:t6});stellarDemand=stellar.gatherRecipe || null;stellarPriority=stellar.priority===true;stellarNote.textContent='Fragmento Estelar: '+(stellar.label || stellar.wait);}catch(e){stellarNote.textContent='Fragmento Estelar: aguardando estoque — '+e.message;}}
       const stock=combatStockPlan(v,opt,window.P2.dados);combatDemand=stock.gatherRecipe||null;combatManaged=stock.managedRids||[];
@@ -980,8 +993,8 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
       if(opt.fragmentoEstelar){normalView.nucleo.prof.receitas=normalView.nucleo.prof.receitas.filter(r=>r.id!=='pes-29' && (!stellarNeed || !opt.gather || opt.selectedCrafts || ![...(r.custo||[]),...(r.tipos||[]).flatMap(t=>t.custo||[])].some(c=>c.id==='fragmento estelar' && Number(c.grau)===5 || ['enchanted gem','semente'].includes(c.id) && Number(c.grau)===2)));const f=normalView.nucleo.prof.fila,keep=Math.max(0,Number(stellar?.reserveSlots)||0);f.livres={vagas:Math.max(0,Number(f.livres?.vagas)||0),espera:Math.max(0,Number(f.livres?.espera)||0)};let reserve=keep;for(const k of ['espera','vagas']){const take=Math.min(f.livres[k],reserve);f.livres[k]-=take;reserve-=take;}}
       const normal=professionPlan(normalView,{...opt,stockManagedRids:combatManaged,craftType:state()?.active?.tmArea},window.P2.dados);
       const consume=listedConsumablePlan(v,opt);
-      const plan=normal.op==='coletar'?normal:consume || hourglass || (stellar?.op?stellar:stock.op?stock:normal);
-      if (plan.op !== 'coletar' && opt.selectedCrafts && opt.gather && await gatherTick(normalView,ticket)) return;
+      const plan=gatherRefill || (normal.op==='coletar'?normal:consume || hourglass || (stellar?.op?stellar:stock.op?stock:normal));
+      if (!gatherRefill && plan.op !== 'coletar' && opt.selectedCrafts && opt.gather && await gatherTick(normalView,ticket)) return;
       if(!opt.selectedCrafts && !(stellarDemand && normal.op==='fazer' && !normal.fallback) && !stellar?.op && !stock.op && !hourglass && !['coletar','expMandar','expAbrir'].includes(plan.op) && (stellarDemand || combatDemand || !plan.op || plan.fallback) && opt.gather && await gatherTick(normalView,ticket))return;
       if(!enabled)return;
       if(!plan.op){render(stellarPriority?stellar.wait:plan.wait);return;}
