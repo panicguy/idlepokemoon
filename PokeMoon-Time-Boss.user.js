@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke Moon - Time Boss
 // @namespace    local.pokemoon.team-boss
-// @version      0.2.2
+// @version      0.2.4
 // @description  Simula 50 lutas locais no processo isolado do Hub e aplica o time sob comando.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
@@ -442,7 +442,7 @@ function tbSimulationHTML(html, assets, bossId, choice, input, channel) {
   };}
   async function tbAssets(token,bossId,signal,progress){
     const get=async pathname=>{
-      if(!/^\/arena-proto\/[a-zA-Z0-9_./-]+\.(?:js|json|html)$/.test(pathname)&&pathname!=='/golpe-nomes.js')throw Error('Arquivo do motor não permitido.');
+      if(!/^\/arena-proto\/[a-zA-Z0-9_./-]+\.(?:js|json|html)$/.test(pathname)&&!['/golpe-nomes.js','/skin-fx.js'].includes(pathname))throw Error('Dependência do motor fora da lista local: '+pathname);
       if(pathname.split('/').includes('..'))throw Error('Caminho inválido.');
       if(tbAssetCache.has(pathname))return tbAssetCache.get(pathname);
       const text=await(await tbFetch(token,pathname,null,signal)).text();
@@ -454,18 +454,38 @@ function tbSimulationHTML(html, assets, bossId, choice, input, channel) {
     paths.push('/arena-proto/roster.json','/arena-proto/arena-boss-'+bossId+'.js');
     const unique=[...new Set(paths)],assets={};let index=0,done=0;
     await Promise.all(Array.from({length:Math.min(6,unique.length)},async()=>{while(index<unique.length){const p=unique[index++];assets[p]=await get(p);progress('Carregando motor: '+(++done)+'/'+unique.length);}}));
+    const mainPath = '/arena-proto/arena-main.js';
+    const main = assets[mainPath];
+    // This data is fetched by the engine at runtime, outside the HTML script list.
+    const tmFormsName = 'tm-formas-boss-dados.js';
+    if (Object.values(assets).some(source => source.includes(tmFormsName))) {
+      const tmFormsPath = '/arena-proto/' + tmFormsName;
+      assets[tmFormsPath] = await get(tmFormsPath);
+    }
+    const legacyBoot = ',(async()=>{const e=await(await fetch("roster.json"))';
+    if (typeof main === 'string' && !main.includes(legacyBoot)) {
+      const rosterBoot = main.indexOf('typeof ARENA_ROSTER_P');
+      const prefix = rosterBoot < 0 ? '' : main.slice(0, rosterBoot);
+      const boot = [...prefix.matchAll(/[,;]\s*\(async\s*\(\s*\)\s*=>\s*\{/g)].at(-1);
+      if (!boot || rosterBoot - boot.index > 2000 ||
+          !main.slice(rosterBoot, rosterBoot + 150).includes('fetch("roster.json")')) {
+        throw Error('Inicialização do motor incompatível com a simulação local.');
+      }
+      // Keep the local runner in charge of booting the arena.
+      assets[mainPath] = main.slice(0, boot.index) + legacyBoot;
+    }
     return {html,assets};
   }
   moonPanelTheme();
   const tbPanel=document.createElement('section');tbPanel.id='pokemoon-team-boss';tbPanel.className='moon-panel';
-  tbPanel.innerHTML='<div class="moon-head"><span>🏆</span><span class="moon-title">Time Boss</span><button data-close title="Fechar">×</button></div><div class="moon-body"><div class="moon-state">Boss individual · simulação local</div><p class="moon-note">Escolha entre buscar uma composição ou testar exatamente o time salvo no Boss individual. São 50 lutas.</p><select data-select aria-label="Boss individual"><option value="">Carregando bosses…</option></select><select data-choice aria-label="Variação do boss" hidden></select><select data-mode aria-label="Time para simular"><option value="auto">Buscar um time automaticamente</option><option value="current">Usar time atual do Boss individual</option></select><button class="moon-go" data-simulate>Simular 50 lutas</button><button data-cancel hidden>Cancelar simulação</button><div class="moon-detail" data-status>Abra o Time Boss para carregar o catálogo.</div><button class="moon-go" data-apply disabled>Aplicar time simulado</button><div class="moon-detail" data-team hidden></div><p class="moon-foot">Sem lutas reais ou gasto de chaves. A taxa é uma estimativa local, não garantia. Não ensina TMs. O time só muda ao clicar em Aplicar.</p></div>';
+  tbPanel.innerHTML='<div class="moon-head"><span>🏆</span><span class="moon-title">Time Boss</span><button data-close title="Fechar">×</button></div><div class="moon-body"><div class="moon-state">Boss individual · simulação local</div><p class="moon-note">Escolha entre buscar uma composição ou testar exatamente o time salvo no Boss individual. São 50 lutas.</p><select data-level aria-label="Filtrar por nível recomendado"><option value="">Todos os níveis</option></select><select data-select aria-label="Boss individual"><option value="">Carregando bosses…</option></select><select data-choice aria-label="Variação do boss" hidden></select><select data-mode aria-label="Time para simular"><option value="auto">Buscar um time automaticamente</option><option value="current">Usar time atual do Boss individual</option></select><button class="moon-go" data-simulate>Simular 50 lutas</button><button data-cancel hidden>Cancelar simulação</button><div class="moon-detail" data-status>Abra o Time Boss para carregar o catálogo.</div><button class="moon-go" data-apply disabled>Aplicar time simulado</button><div class="moon-detail" data-team hidden></div><p class="moon-foot">Sem lutas reais ou gasto de chaves. A taxa é uma estimativa local, não garantia. Não ensina TMs. O time só muda ao clicar em Aplicar.</p></div>';
   const tbStyle=document.createElement('style');tbStyle.textContent='#pokemoon-team-boss{width:min(370px,calc(100vw - 16px));max-height:calc(100vh - 16px)}#pokemoon-team-boss .moon-body{overflow:auto;max-height:calc(100vh - 75px)}#pokemoon-team-boss select{width:100%;padding:8px;margin:4px 0;background:#101c2a;color:#f4e4b8;border:1px solid #816e43;border-radius:6px}#pokemoon-team-boss [data-team]{max-height:220px;overflow:auto;white-space:pre-wrap}#pokemoon-team-boss button{cursor:pointer}#pokemoon-team-boss button:disabled{opacity:.5;cursor:default}';document.head.appendChild(tbStyle);document.body.appendChild(tbPanel);
   const tbEl=k=>tbPanel.querySelector('[data-'+k+']');
   const tbIcon=document.createElement('canvas');tbIcon.width=32;tbIcon.height=32;const tbCtx=tbIcon.getContext('2d');tbCtx.fillStyle='#d7ad47';for(const r of [[8,5,16,13],[4,7,4,8],[24,7,4,8],[13,18,6,6],[8,25,16,4]])tbCtx.fillRect(...r);tbCtx.fillStyle='#fff0a8';tbCtx.fillRect(10,7,4,8);
   tbPanel.hidden=true;addMoonDockButton('time-boss','Time Boss',tbIcon,tbPanel);moonDock().drag(tbPanel,tbPanel.querySelector('.moon-head'),{storageKey:'pokemoon-team-boss-v1:position'});
   tbEl('close').onclick=()=>{tbPanel.hidden=true;moonDock().sync();};
   const tbSelected=()=>tbBosses.find(b=>b.id===tbEl('select').value);
-  function tbButtons(){tbEl('mode').disabled=tbBusy;tbEl('select').disabled=tbBusy;tbEl('choice').disabled=tbBusy;tbEl('simulate').disabled=tbBusy||!tbSelected()||!tbOwner();tbEl('cancel').hidden=!tbRun;tbEl('apply').disabled=tbBusy||!tbResult||tbResult.total!==50||tbResult.bossId!==tbEl('select').value||tbResult.choice!==(tbEl('choice').value||'')||(tbResult.mode||'auto')!==tbEl('mode').value;}
+  function tbButtons(){tbEl('level').disabled=tbBusy||!tbBosses.length;tbEl('mode').disabled=tbBusy;tbEl('select').disabled=tbBusy;tbEl('choice').disabled=tbBusy;tbEl('simulate').disabled=tbBusy||!tbSelected()||!tbOwner();tbEl('cancel').hidden=!tbRun;tbEl('apply').disabled=tbBusy||!tbResult||tbResult.total!==50||tbResult.bossId!==tbEl('select').value||tbResult.choice!==(tbEl('choice').value||'')||(tbResult.mode||'auto')!==tbEl('mode').value;}
   function tbPreview(){
     const r=tbResult;tbEl('team').hidden=!r;
     tbEl('team').textContent=r?(r.mode==='current'?'Time atual do Boss individual':'Seleção automática')+'\n'+r.wins+'/50 vitórias ('+(r.wins*2)+'%) · '+r.losses+' derrotas'+(r.timeouts?' · '+r.timeouts+' sem conclusão em 10 min':'')+'\nTempo médio: '+Math.round(r.meanSeconds)+' s\n'+(r.choice?'Variação: '+r.choice+'\n':'')+'\n'+r.members.map((p,i)=>(i+1)+'. '+p.name+'\n'+p.moves.join(' · ')).join('\n\n'):'';
@@ -479,14 +499,35 @@ function tbSimulationHTML(html, assets, bossId, choice, input, channel) {
     }
     tbEl('choice').hidden=!c;tbResult=null;tbPreview();
   }
+  function tbList(selected) {
+    const level = tbEl('level').value;
+    const bosses = tbBosses.filter(b => !level || Number(b.nivelRecomendado) === Number(level));
+    bosses.sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+    const select = tbEl('select');
+    select.replaceChildren(new Option('Escolha um boss (' + bosses.length + ')…', ''));
+    for (const b of bosses) {
+      select.add(new Option(b.nome + ' · Nv ' + b.nivelRecomendado + (b.travadoNivel ? ' · nível bloqueado' : ''), b.id));
+    }
+    select.value = bosses.some(b => b.id === selected) ? selected : '';
+  }
+  function tbLevels(selected) {
+    const levels = [...new Set(tbBosses.map(b => Number(b.nivelRecomendado)).filter(n => Number.isInteger(n) && n > 0))];
+    levels.sort((a, b) => a - b);
+    const select = tbEl('level');
+    select.replaceChildren(new Option('Todos os níveis', ''));
+    for (const level of levels) select.add(new Option('Nível ' + level, String(level)));
+    select.value = levels.includes(Number(selected)) ? String(selected) : '';
+  }
   async function tbLoad(){
     const owner=tbOwner(),token=tbToken();if(!owner||!token||tbBusy||tbCatalogOwner===owner)return;
     tbBusy=true;tbButtons();tbEl('status').textContent='Lendo bosses individuais…';
     try{const data=await tbRequester(token)('/api/boss/list?modo=individual');if(owner!==tbOwner()||token!==tbToken())return;
-      tbBosses=(data.bosses||[]).filter(b=>b.modo!=='guilda'&&/^[a-z0-9-]{2,40}$/.test(b.id));tbCatalogOwner=owner;tbEl('select').replaceChildren();
-      const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent='Escolha um boss ('+tbBosses.length+')…';tbEl('select').append(placeholder);
-      for(const b of [...tbBosses].sort((a,b)=>a.nome.localeCompare(b.nome))){const o=document.createElement('option');o.value=b.id;o.textContent=b.nome+' · Nv '+b.nivelRecomendado+(b.travadoNivel?' · nível bloqueado':'');tbEl('select').append(o);}
-      const saved=tbRead(owner);tbEl('mode').value=saved.mode==='current'?'current':'auto';tbEl('select').value=tbBosses.some(b=>b.id===saved.selected)?saved.selected:'';tbChoices();
+      tbBosses=(data.bosses||[]).filter(b=>b.modo!=='guilda'&&/^[a-z0-9-]{2,40}$/.test(b.id));tbCatalogOwner=owner;
+      const saved=tbRead(owner);
+      tbEl('mode').value=saved.mode==='current'?'current':'auto';
+      tbLevels(saved.level);
+      tbList(saved.selected);
+      tbChoices();
       if(saved.result?.total===50&&saved.result.bossId===tbEl('select').value&&(saved.result.mode||'auto')===tbEl('mode').value){tbEl('choice').value=saved.result.choice||'';tbResult=saved.result;}
       tbEl('status').textContent=tbResult?'Resultado salvo nesta conta. Simule novamente para atualizar os testes.':'Escolha o boss e clique em Simular. A triagem vem antes das 50 lutas de validação.';
     }catch(e){if(owner===tbOwner())tbEl('status').textContent=e.message;}finally{tbBusy=false;tbPreview();}
@@ -543,14 +584,22 @@ function tbSimulationHTML(html, assets, bossId, choice, input, channel) {
   function tbBind(){
     const owner=tbOwner();if(tbRun&&(tbRun.owner!==owner||tbRun.token!==tbToken()))tbCancel('Conta alterada. Simulação cancelada.');
     if(tbApplying)return;
-    if(tbBound!==owner){tbBound=owner;tbResult=null;tbBosses=[];tbCatalogOwner='';tbEl('select').replaceChildren();tbEl('status').textContent=owner?'Abra o Time Boss para carregar o catálogo.':'Aguardando personagem conectado.';tbPreview();}
+    if(tbBound!==owner){tbBound=owner;tbResult=null;tbBosses=[];tbCatalogOwner='';tbLevels();tbList();tbEl('status').textContent=owner?'Abra o Time Boss para carregar o catálogo.':'Aguardando personagem conectado.';tbPreview();}
     if(!tbPanel.hidden&&!tbBusy&&tbCatalogOwner!==owner)void tbLoad();
   }
+  tbEl('level').onchange = () => {
+    const previous = tbEl('select').value;
+    tbList(previous);
+    const selected = tbEl('select').value;
+    if (selected !== previous) tbChoices();
+    tbWrite(tbOwner(), {level: tbEl('level').value, selected, result: tbResult});
+    if (!selected) tbEl('status').textContent = 'Escolha um boss da lista.';
+  };
   tbEl('select').onchange=()=>{tbChoices();tbWrite(tbOwner(),{selected:tbEl('select').value,result:null});tbEl('status').textContent='Clique em Simular para testar este boss.';};
   tbEl('choice').onchange=()=>{tbResult=null;tbWrite(tbOwner(),{result:null});tbPreview();};
   tbEl('mode').onchange=()=>{tbResult=null;tbWrite(tbOwner(),{mode:tbEl('mode').value,result:null});tbEl('status').textContent=tbEl('mode').value==='current'?'Usará os seis Pokémon, a ordem, os golpes e as habilidades salvos no Boss individual.':'Buscará uma composição com os Pokémon da conta.';tbPreview();};
   tbEl('simulate').onclick=tbSimulate;tbEl('cancel').onclick=()=>tbCancel();tbEl('apply').onclick=tbApply;
   const tbObserver=new MutationObserver(()=>{tbBind();});tbObserver.observe(tbPanel,{attributes:true,attributeFilter:['hidden']});
-  tbBind();setInterval(tbBind,1000);window.__idleMoonTeamBoss={version:'0.2.2'};
+  tbBind();setInterval(tbBind,1000);window.__idleMoonTeamBoss={version:'0.2.4'};
 
 })();
