@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke Moon - Oficina Automática
 // @namespace    local.pokemoon.profissoes
-// @version      1.8.8
+// @version      1.8.9
 // @description  Bancada com estoque disponível quando a busca está desligada, prioridade de XP, consumíveis, pedidos, estufa e expedições.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
@@ -96,6 +96,7 @@ function professionPlan(v, options = {}, catalog = null) {
   const p = v?.nucleo?.prof;
   if (!p || !['engenheiro','herborista','pesquisador'].includes(p.id)) return {wait:'Escolha sua profissão no jogo.'};
   const o = {bench:true,npc:true,public:true,garden:true,...options};
+  const listOnly = o.selectedCrafts && o.listOnly;
   const f = p.fila || {}, items = f.itens || [], free = Math.max(0,(f.livres?.vagas || 0)+(f.livres?.espera || 0));
   const recipes = p.receitas || [], ped = v.ped || {};
   const paid = x => ['gold','diamonds','dinheiro','diamante','preco','taxaCraft'].some(k=>Number(x?.[k])>0);
@@ -163,17 +164,17 @@ function professionPlan(v, options = {}, catalog = null) {
     }
 
 
-    if(o.public) for(const x of ped.aceitos || []) {
+    if(o.public && !listOnly) for(const x of ped.aceitos || []) {
       const c=forOrder(x), remaining=x.n-(x.pronto || 0)-(x.naFila || 0);
       if(!x.meu && remaining>0 && c?.cap>=remaining && quality(c.r,x.qmin || 0,remaining)) return {op:'pedFabricar',args:{id:x.id,foco:!!(focusFor(c.r,x.qmin || 0,remaining) || o.focus===true && focusImproves(c.r) && focusSlots>=remaining)},label:'Fabricando pedido aceito'};
     }
-    if(o.npc) for(const x of ped.npc || []) {
+    if(o.npc && !listOnly) for(const x of ped.npc || []) {
       if(x.feito || x.tem>=x.n) continue;
       const c=forOrder(x), queued=items.filter(i=>i.rid===(x.rid || c?.r.id) && (!i.chave || i.chave===x.chave)).reduce((s,i)=>s+(i.n || 0),0);
       const remaining=x.n-(x.tem || 0)-queued;
       if(c?.cap>0 && remaining>0 && quality(c.r,x.qmin || 0,Math.min(c.cap,remaining))) return craft(c,remaining,'Fabricando para pedido de '+x.npc,x.qmin || 0);
     }
-    if(o.public && (ped.aceitos || []).length < Number(ped.regras?.maxReserva || 3)) for(const x of ped.quadro || []) {
+    if(o.public && !listOnly && (ped.aceitos || []).length < Number(ped.regras?.maxReserva || 3)) for(const x of ped.quadro || []) {
       const c=forOrder(x), duration=Number(c?.r.tempo?.fim)*1000;
       const wait=Math.max(0,Number(f.fimTudo || v.agora)-Number(v.agora));
       if(!x.meu && !x.aceito && x.pode && !x.res && c?.cap>=x.n && quality(c.r,x.qmin || 0,x.n) && duration>0 && wait+duration*x.n < Number(x.resta)*0.8)
@@ -196,6 +197,11 @@ function professionPlan(v, options = {}, catalog = null) {
         return {op:'fazer', args:{rid:goal.rid,n,tipo:goal.tipo,foco:!!focused},
           label:'Estoque: ' + recipe.nome + ' · ' + owned + '/' + goal.target + (focused ? ' · com Foco' : '')};
       }
+    }
+    if (listOnly && o.bench) {
+      return {wait:(o.craftGoals || []).some(goal => goal.prof === p.id)
+        ? 'Só a lista: aguardando reposição, insumos ou qualidade.'
+        : 'Só a lista: adicione uma receita para começar.'};
     }
     if (o.bench) {
       const listed = o.selectedCrafts ? (o.craftGoals || []).filter(goal => goal.prof === p.id) : [];
@@ -826,6 +832,7 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
   panel.querySelector('[data-toggle]').insertAdjacentHTML('beforebegin', `
     <label class="moon-line">Usar lista de receitas<input type="checkbox" data-opt="selectedCrafts"></label>
     <div data-craft-goals hidden>
+      <label class="moon-line" title="A bancada só fabrica as receitas escolhidas. As metas de estoque continuam valendo.">Fabricar só os itens da lista<input type="checkbox" data-opt="listOnly"></label>
       <div class="prof-stock-add"><select data-craft-recipe aria-label="Receita"></select><button type="button" data-craft-add>Adicionar</button></div>
     <div class="moon-note">Meta na mochila. Com a busca ligada, procura os insumos que faltam para a meta.</div>
       <div data-craft-list data-stock-list></div>
@@ -957,7 +964,7 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
   function save(){if(!owner)return;localStorage.setItem(storageKey(),JSON.stringify({enabled,options:options(),plantSpent}));}
   function bind(){const p=state()?.player;const id=p && String(p.id || p.name || p.nome || '');if(!id || id===owner)return;
     owner=id;generation++;lastRead=0;lastView=null;suspended=false;let saved={};try{saved=JSON.parse(localStorage.getItem(storageKey())||'{}')||{};}catch(_){}
-    routeSelect.replaceChildren(Object.assign(document.createElement('option'),{value:saved.options?.expedRoute || 'media',textContent:'Carregando rotas…'}));plantSpent=Math.max(0,Number(saved.plantSpent)||0);enabled=saved.enabled===true;for(const i of inputs)i.checked=['gather','fragmentoEstelar','hourglass','selectedCrafts'].includes(i.dataset.opt)?saved.options?.[i.dataset.opt]===true:saved.options?.[i.dataset.opt]!==false;for(const kind of ['defenseTypes','offenseTypes'])combatSelections[kind]=[...new Set(Array.isArray(saved.options?.[kind])?saved.options[kind]:[])].filter(type=>Object.hasOwn(professionElements,type));craftGoals = (Array.isArray(saved.options?.craftGoals) ? saved.options.craftGoals : []).filter(goal => goal && typeof goal.rid === 'string' && typeof goal.label === 'string' && (goal.tipo === null || Object.hasOwn(professionElements, goal.tipo)) && Number.isInteger(goal.target) && goal.target >= 1 && goal.target <= 100 && Number.isInteger(goal.quality) && goal.quality >= 0 && goal.quality <= 4);
+    routeSelect.replaceChildren(Object.assign(document.createElement('option'),{value:saved.options?.expedRoute || 'media',textContent:'Carregando rotas…'}));plantSpent=Math.max(0,Number(saved.plantSpent)||0);enabled=saved.enabled===true;for(const i of inputs)i.checked=['gather','fragmentoEstelar','hourglass','selectedCrafts','listOnly'].includes(i.dataset.opt)?saved.options?.[i.dataset.opt]===true:saved.options?.[i.dataset.opt]!==false;for(const kind of ['defenseTypes','offenseTypes'])combatSelections[kind]=[...new Set(Array.isArray(saved.options?.[kind])?saved.options[kind]:[])].filter(type=>Object.hasOwn(professionElements,type));craftGoals = (Array.isArray(saved.options?.craftGoals) ? saved.options.craftGoals : []).filter(goal => goal && typeof goal.rid === 'string' && typeof goal.label === 'string' && (goal.tipo === null || Object.hasOwn(professionElements, goal.tipo)) && Number.isInteger(goal.target) && goal.target >= 1 && goal.target <= 100 && Number.isInteger(goal.quality) && goal.quality >= 0 && goal.quality <= 4);
     craftSelect.dataset.choices = ''; updateCraftMenu(null);
     stockList();combatDemand=null;combatManaged=[];render(enabled?'Retomando automação salva…':'Desligada. Nenhum recurso será usado.');restoreGather();}
   toggle.onclick=()=>{bind();if(!owner){render('Aguarde o personagem carregar.');return;}enabled=!enabled;generation++;suspended=false;save();render(enabled?'Ligada: verificando profissão e insumos…':'Desligada manualmente. Itens já na bancada continuam no jogo.');if(gathering && !enabled){gathering.returning=true;saveGather();}if(enabled || gathering){lastRead=0;void tick();}};
@@ -984,9 +991,12 @@ function gatherHasAoE(s){const a=s?.active || (s?.team || []).find(x=>x.id===s.a
         },window.P2.dados);
         if(!gatherRefill.op)return;
       }
-      const stellarNote=panel.querySelector('[data-stellar]');stellarNote.hidden=!opt.fragmentoEstelar;let stellar=null,stellarNeed=false;stellarDemand=null;stellarPriority=false;
+      const stellarNote=panel.querySelector('[data-stellar]');
+      const listOnly=opt.selectedCrafts && opt.listOnly;
+      if(listOnly)opt.fragmentoEstelar=false;
+      stellarNote.hidden=!opt.fragmentoEstelar;let stellar=null,stellarNeed=false;stellarDemand=null;stellarPriority=false;
       if(enabled && opt.fragmentoEstelar){try{const [origin,t6]=await Promise.all([materialOrigin({id:'fragmento estelar',grau:5},true),materialOrigin({id:'fragmento estelar',grau:6},true)]);if(ticket!==generation || account!==owner || !enabled)return;stellarNeed=Number(t6.tem)<50;stellar=stellarFragmentPlan(v,origin,window.P2.dados,{...opt,stellarT6:t6});stellarDemand=stellar.gatherRecipe || null;stellarPriority=stellar.priority===true;stellarNote.textContent='Fragmento Estelar: '+(stellar.label || stellar.wait);}catch(e){stellarNote.textContent='Fragmento Estelar: aguardando estoque — '+e.message;}}
-      const stock=combatStockPlan(v,opt,window.P2.dados);combatDemand=stock.gatherRecipe||null;combatManaged=stock.managedRids||[];
+      const stock=listOnly?{}:combatStockPlan(v,opt,window.P2.dados);combatDemand=stock.gatherRecipe||null;combatManaged=stock.managedRids||[];
       panel.querySelector('[data-stock-status]').textContent=stock.label||stock.wait||'Selecione os elementos que deseja fabricar.';
       const hourglass=professionHourglassPlan(v,opt);
       const normalView=opt.fragmentoEstelar?structuredClone(v):v;
