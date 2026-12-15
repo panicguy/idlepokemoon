@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke Moon - Auto Natal
 // @namespace    local.pokemoon.natal
-// @version      0.1.2
+// @version      0.1.3
 // @description  Acompanha missões de Natal, coleta prêmios e permite compras com limites.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
@@ -193,6 +193,8 @@ if (document.getElementById('kjd-auto-natal')) return;
   function addMoonDockButton(id, label, image, pane) { return moonDock().register(id, label, image, pane); }
   // END SHARED MOON DOCK
 const NATAL_CURRENCIES = ['floco', 'sino', 'estrela', 'pts'];
+const NATAL_ACTIONS = ['natal', 'natalMissao', 'natalCalendario', 'natalMarco', 'natalComprar', 'throwBall'];
+const natalAllowedAction = action => NATAL_ACTIONS.includes(action);
 const natalText = value => String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').trim().toLowerCase();
 const natalId = value => (typeof value === 'string' || typeof value === 'number') && String(value) !== '' ? String(value) : '';
 const natalCount = value => value !== null && value !== undefined && value !== '' &&
@@ -221,6 +223,8 @@ function natalPending(data, kind) {
 
 function natalCanBuy(item, saldo, reservePoints) {
   if (!item || !natalId(item.id) || item.tem || !item.preco || typeof item.preco !== 'object') return false;
+  if (Array.isArray(item.preco) || Object.keys(item.preco).some(key => !NATAL_CURRENCIES.includes(key)) ||
+      Object.values(item.preco).some(n => natalCount(n) === null)) return false;
   if (+item.limite > 0 && (+item.comprados || 0) >= +item.limite) return false;
   if (+item.limiteDia > 0 && (+item.hoje || 0) >= +item.limiteDia) return false;
   const entries = Object.entries(item.preco).filter(([, n]) => Number(n) > 0);
@@ -358,6 +362,13 @@ function guard(g, id, token) {
 }
 async function request(action, args, g, id, token) {
   guard(g, id, token);
+  if (!natalAllowedAction(action)) throw new Error('Ação não permitida pelo Auto Natal.');
+  if (action === 'natalComprar') {
+    const item = snapshot?.loja?.find(i => natalId(i.id) === natalId(args?.id));
+    if (!natalCanBuy(item, snapshot?.saldo, flags.reservePoints || 0)) {
+      throw new Error('Compra bloqueada. Só são aceitas moedas do evento sem diamantes.');
+    }
+  }
   if (!token) throw new Error('Sessão do jogo indisponível.');
   const response = await fetch('/api/action', { method:'POST', credentials:'same-origin',
     headers:{ 'Content-Type':'application/json' }, signal:AbortSignal.timeout(15000),
