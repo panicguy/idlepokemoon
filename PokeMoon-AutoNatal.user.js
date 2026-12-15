@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke Moon - Auto Natal
 // @namespace    local.pokemoon.natal
-// @version      0.1.1
+// @version      0.1.2
 // @description  Acompanha missões de Natal, coleta prêmios e permite compras com limites.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
@@ -276,7 +276,7 @@ const accountId = () => String(gameState()?.player?.id ?? gameState()?.player?.n
 const gameToken = () => typeof q === 'string' && q ? q : localStorage.getItem('pmi_token') || '';
 const controlKeys = ['claimMissions', 'calendar', 'milestones', 'captureDaily', 'captureUnique', 'includeShiny', 'shop'];
 const defaults = { claimMissions:true, calendar:true, milestones:true,
-  captureDaily:false, captureUnique:false, includeShiny:false, shop:false, maxThrows:30, reservePoints:0, limits:{} };
+  captureDaily:false, captureUnique:false, includeShiny:false, shop:false, reservePoints:0, limits:{} };
 const panel = document.createElement('section');
 panel.id = 'kjd-auto-natal';
 panel.className = 'moon-panel';
@@ -289,7 +289,6 @@ panel.innerHTML = `<div class="moon-head"><span class="moon-title">Auto Natal</s
   <label class="moon-line">Capturar para a diária<input type="checkbox" data-flag="captureDaily"></label>
   <label class="moon-line">Capturar fantasias faltantes<input type="checkbox" data-flag="captureUnique"></label>
   <label class="moon-line">Incluir shiny nos lançamentos<input type="checkbox" data-flag="includeShiny"></label>
-  <label class="moon-line">Máximo de lançamentos nesta execução<input type="number" min="1" max="1000" data-n="maxThrows"></label>
   <details><summary>Compras na Oficina</summary>
     <label class="moon-line">Comprar itens escolhidos<input type="checkbox" data-flag="shop"></label>
     <label class="moon-line">Pontos a reservar<input type="number" min="0" max="999999" data-n="reservePoints"></label>
@@ -304,7 +303,7 @@ panel.innerHTML = `<div class="moon-head"><span class="moon-title">Auto Natal</s
   <div class="moon-detail" data-n="status" role="status">Consulte o evento para ver as missões e a loja.</div>
   <details><summary>Missões e saldo</summary><div data-n="missions"></div></details>
   <details><summary>Registro</summary><div data-n="log"></div></details>
-  <div class="moon-foot">Permanece na hunt atual. Entre manualmente no Hardmode para os Alfas. Capturas usam a bola selecionada e têm limite de lançamentos.</div>
+  <div class="moon-foot">Permanece na hunt atual. Entre manualmente no Hardmode para os Alfas. Capturas usam a bola selecionada enquanto houver alvos elegíveis.</div>
 </div>`;
 panel.querySelector('.moon-head').prepend((() => {
   const c = document.createElement('canvas'); c.width = c.height = 32;
@@ -347,10 +346,11 @@ function bind() {
   snapshot = null; eventKey = ''; ledger = { counts:{}, pending:null }; logs = []; throws = 0;
   attempted.clear(); lastCatalog = ''; nextPoll = 0;
   flags = { ...defaults, ...(id ? load(settingsKey(), {}) : {}), limits:{} };
+  delete flags.maxThrows;
   const saved = id ? load(settingsKey(), {}) : {};
   flags.limits = saved.limits && typeof saved.limits === 'object' ? saved.limits : {};
   for (const key of controlKeys) flag(key).checked = flags[key] === true;
-  ui('maxThrows').value = flags.maxThrows; ui('reservePoints').value = flags.reservePoints;
+  ui('reservePoints').value = flags.reservePoints;
   render();
 }
 function guard(g, id, token) {
@@ -401,7 +401,7 @@ function render() {
   ui('toggle').disabled = !running && (!owner || busy);
   ui('preview').disabled = !owner || running || busy;
   for (const key of controlKeys) flag(key).disabled = running || busy || !owner;
-  for (const key of ['maxThrows','reservePoints','quantity','item','add']) ui(key).disabled = running || busy || !owner;
+  for (const key of ['reservePoints','quantity','item','add']) ui(key).disabled = running || busy || !owner;
   ui('reconcile').hidden = !ledger.pending;
   ui('reconcile').disabled = running || busy;
   if (!snapshot) { ui('missions').textContent = ''; return; }
@@ -432,7 +432,7 @@ function render() {
 }
 function saveFlags() { if (owner) save(settingsKey(), flags); }
 for (const key of controlKeys) flag(key).onchange = () => { if (!running && !busy) { flags[key] = flag(key).checked; saveFlags(); } };
-for (const [key, max] of [['maxThrows',1000],['reservePoints',999999]]) {
+for (const [key, max] of [['reservePoints',999999]]) {
   ui(key).onchange = () => {
     if (running || busy) return;
     flags[key] = Math.max(key === 'maxThrows' ? 1 : 0, Math.min(max, Math.floor(Number(ui(key).value) || 0)));
@@ -490,17 +490,17 @@ async function tick() {
       }
     }
     guard(g, id, token);
-    if ((flags.captureDaily || flags.captureUnique) && throws < flags.maxThrows && s?.auto?.ball) {
+    if ((flags.captureDaily || flags.captureUnique) && s?.auto?.ball) {
       const target = natalCaptureTargets(snapshot, s.captures, flags).find(c => !attempted.has(String(c.id)));
       if (target) {
         checkHunt();
         const key = String(target.id); attempted.add(key);
         await request('throwBall', { captureId:target.id, ball:s.auto.ball }, g, id, token);
-        throws++; log('Lançamento natalino aceito · ' + throws + '/' + flags.maxThrows);
+        throws++; log('Lançamento natalino aceito · ' + throws);
       }
     }
     status = 'Acompanhando a hunt atual. ' +
-      'Lançamentos ' + throws + '/' + flags.maxThrows + '.';
+      'Lançamentos nesta execução ' + throws + '.';
     if ((flags.captureDaily || flags.captureUnique) && !s?.auto?.ball) status += ' Selecione uma bola no jogo.';
     if (ledger.pending) status += ' Há uma compra pendente de conferência.';
   } catch (e) {
