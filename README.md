@@ -14,7 +14,7 @@ O pacote não inclui contas, senhas, sessões, preferências nem logs do criador
 
 ## Scripts
 
-- [Instalar Auto Natal 0.1.4](https://raw.githubusercontent.com/panicguy/idlepokemoon/main/PokeMoon-AutoNatal.user.js) — resgates natalinos e opções de captura e compras com limites. Permanece na hunt atual, sem viagens automáticas ou limite de lançamentos. Bloqueia gastos de diamantes neste script. Começa desligado; entrada no Hardmode manual.
+- [Instalar Auto Natal 0.1.4](https://raw.githubusercontent.com/panicguy/idlepokemoon/main/PokeMoon-AutoNatal.user.js) — coleta recompensas de missões e compra um item escolhido com limite configurável. Não captura, lança bolas ou viaja. Bloqueia gastos de diamantes neste script. Começa desligado.
 
 - [Instalar AutoPokelog 0.3.0](https://raw.githubusercontent.com/panicguy/idlepokemoon/main/PokeMoon-AutoPokelog.user.js) — completa as metas de abates da Pokédex por espécie.
 
