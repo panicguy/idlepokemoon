@@ -14,6 +14,8 @@ O pacote não inclui contas, senhas, sessões, preferências nem logs do criador
 
 ## Scripts
 
+- [Instalar Auto Natal 0.1.0](https://raw.githubusercontent.com/panicguy/idlepokemoon/main/PokeMoon-AutoNatal.user.js) — resgates natalinos e opções de captura e compras com limites. Começa desligado; entrada no Hardmode manual.
+
 - [Instalar AutoPokelog 0.3.0](https://raw.githubusercontent.com/panicguy/idlepokemoon/main/PokeMoon-AutoPokelog.user.js) — completa as metas de abates da Pokédex por espécie.
 
 - [Instalar Rota Evolutiva 1.0.0](https://raw.githubusercontent.com/panicguy/idlepokemoon/main/PokeMoon-Rota-Evolutiva-KimJongDudu.user.js)
