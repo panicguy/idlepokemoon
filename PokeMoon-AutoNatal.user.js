@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke Moon - Auto Natal
 // @namespace    local.pokemoon.natal
-// @version      0.1.3
+// @version      0.1.4
 // @description  Acompanha missões de Natal, coleta prêmios e permite compras com limites.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
@@ -193,32 +193,18 @@ if (document.getElementById('kjd-auto-natal')) return;
   function addMoonDockButton(id, label, image, pane) { return moonDock().register(id, label, image, pane); }
   // END SHARED MOON DOCK
 const NATAL_CURRENCIES = ['floco', 'sino', 'estrela', 'pts'];
-const NATAL_ACTIONS = ['natal', 'natalMissao', 'natalCalendario', 'natalMarco', 'natalComprar', 'throwBall'];
+const NATAL_ACTIONS = ['natal', 'natalMissao', 'natalComprar'];
 const natalAllowedAction = action => NATAL_ACTIONS.includes(action);
-const natalText = value => String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').trim().toLowerCase();
 const natalId = value => (typeof value === 'string' || typeof value === 'number') && String(value) !== '' ? String(value) : '';
 const natalCount = value => value !== null && value !== undefined && value !== '' &&
   Number.isSafeInteger(Number(value)) && Number(value) >= 0 ? Number(value) : null;
 
 function natalSnapshot(data) {
   if (!data || data.ok !== true || data.on !== true || !Array.isArray(data.missoes) ||
-      !Array.isArray(data.fantasiados) || !Array.isArray(data.loja) || !data.saldo) {
+      !Array.isArray(data.loja) || !data.saldo) {
     throw new Error('Evento indisponível ou formato do jogo desconhecido.');
   }
   return data;
-}
-
-function natalMissionKind(mission) {
-  const text = natalText((mission?.nome || '') + ' ' + (mission?.desc || ''));
-  if (/alfa/.test(text) && /derrot|abat|vence/.test(text)) return 'alpha';
-  if (/captur/.test(text)) return mission.renova === 'dia' ? 'captureDaily' : 'captureUnique';
-  if (/derrot|abat/.test(text)) return mission.renova === 'dia' ? 'killsDaily' : 'killsUnique';
-  return 'other';
-}
-
-function natalPending(data, kind) {
-  return data.missoes.some(m => m && natalMissionKind(m) === kind && !m.pronta && !m.coletada &&
-    natalCount(m.meta) > 0 && natalCount(m.prog) !== null && Number(m.prog) < Number(m.meta));
 }
 
 function natalCanBuy(item, saldo, reservePoints) {
@@ -238,49 +224,22 @@ function natalActions(data, flags, ledger) {
   if (flags.claimMissions) for (const m of data.missoes) {
     if (m?.pronta && !m.coletada && natalId(m.id)) actions.push({ action: 'natalMissao', id: m.id, label: m.nome || 'Missão' });
   }
-  if (flags.calendar && data.calendario?.dias?.some(d => d?.estado === 'hoje')) {
-    actions.push({ action: 'natalCalendario', label: 'Calendário do Advento' });
-  }
-  if (flags.milestones) for (const m of Array.isArray(data.marcos) ? data.marcos : []) {
-    if (m?.feito && !m.pego && natalId(m.id)) actions.push({ action: 'natalMarco', id: m.id, label: 'Marco ' + m.meta });
-  }
-  if (flags.shop) for (const [id, limit] of Object.entries(flags.limits || {})) {
+  if (flags.shop) {
+    const [id, limit] = Object.entries(flags.limits || {})[0] || [];
     const item = data.loja.find(i => natalId(i.id) === id);
-    if (Number.isSafeInteger(limit) && limit > 0 && limit <= 100 && (ledger[id] || 0) < limit &&
+    if (id && Number.isSafeInteger(limit) && limit > 0 && limit <= 100 && (ledger[id] || 0) < limit &&
         natalCanBuy(item, data.saldo, flags.reservePoints || 0)) {
       actions.push({ action: 'natalComprar', id: item.id, label: item.nome || id });
     }
   }
   return actions;
 }
-
-function natalCaptureTargets(data, captures, flags) {
-  if (!Array.isArray(captures)) return [];
-  const daily = flags.captureDaily && natalPending(data, 'captureDaily');
-  const unique = flags.captureUnique && (natalPending(data, 'captureUnique') || !data.albumN || Number(data.albumN) < 34);
-  if (!daily && !unique) return [];
-  const looks = new Map();
-  for (const f of data.fantasiados) {
-    const look = natalCount(f?.look);
-    if (look > 0 && natalText(f.raridade) !== 'alfa') {
-      looks.set(look, looks.has(look) ? null : f);
-    }
-  }
-  return captures.filter(c => {
-    const f = looks.get(natalCount(c?.lookType));
-    const knownNormal = (c?.shiny === false || c?.sh === false) && !c?.shiny && !c?.sh &&
-      !/shiny|chromatic/.test(natalText(c?.key));
-    return natalId(c?.id) && f && (flags.includeShiny || knownNormal) &&
-      (daily || (unique && Number(f.capturados) === 0));
-  });
-}
 const natalStore = 'kjd-auto-natal-v1';
 const gameState = () => typeof K === 'object' && K?.player ? K : window.IPM_ESTADO?.();
 const accountId = () => String(gameState()?.player?.id ?? gameState()?.player?.name ?? '');
 const gameToken = () => typeof q === 'string' && q ? q : localStorage.getItem('pmi_token') || '';
-const controlKeys = ['claimMissions', 'calendar', 'milestones', 'captureDaily', 'captureUnique', 'includeShiny', 'shop'];
-const defaults = { claimMissions:true, calendar:true, milestones:true,
-  captureDaily:false, captureUnique:false, includeShiny:false, shop:false, reservePoints:0, limits:{} };
+const controlKeys = ['claimMissions', 'shop'];
+const defaults = { claimMissions:true, shop:false, limits:{} };
 const panel = document.createElement('section');
 panel.id = 'kjd-auto-natal';
 panel.className = 'moon-panel';
@@ -288,17 +247,11 @@ panel.innerHTML = `<div class="moon-head"><span class="moon-title">Auto Natal</s
 <div class="moon-body">
   <div class="moon-state" data-n="mode">Desligado</div>
   <label class="moon-line">Coletar prêmios das missões<input type="checkbox" data-flag="claimMissions"></label>
-  <label class="moon-line">Resgatar Advento disponível<input type="checkbox" data-flag="calendar"></label>
-  <label class="moon-line">Resgatar marcos do Álbum<input type="checkbox" data-flag="milestones"></label>
-  <label class="moon-line">Capturar para a diária<input type="checkbox" data-flag="captureDaily"></label>
-  <label class="moon-line">Capturar fantasias faltantes<input type="checkbox" data-flag="captureUnique"></label>
-  <label class="moon-line">Incluir shiny nos lançamentos<input type="checkbox" data-flag="includeShiny"></label>
-  <details><summary>Compras na Oficina</summary>
+  <details><summary>Compra na Oficina</summary>
     <label class="moon-line">Comprar itens escolhidos<input type="checkbox" data-flag="shop"></label>
-    <label class="moon-line">Pontos a reservar<input type="number" min="0" max="999999" data-n="reservePoints"></label>
     <select data-n="item" aria-label="Item da Oficina"></select>
-    <label class="moon-line">Máximo pelo script no evento<input type="number" min="1" max="100" value="1" data-n="quantity"></label>
-    <button type="button" data-n="add">Adicionar à lista</button>
+    <label class="moon-line">Quantidade máxima do item selecionado<input type="number" min="1" max="100" value="1" data-n="quantity"></label>
+    <button type="button" data-n="add">Confirmar item e quantidade</button>
     <div data-n="limits"></div>
     <button type="button" data-n="reconcile" hidden>Já conferi a compra pendente</button>
   </details>
@@ -307,7 +260,7 @@ panel.innerHTML = `<div class="moon-head"><span class="moon-title">Auto Natal</s
   <div class="moon-detail" data-n="status" role="status">Consulte o evento para ver as missões e a loja.</div>
   <details><summary>Missões e saldo</summary><div data-n="missions"></div></details>
   <details><summary>Registro</summary><div data-n="log"></div></details>
-  <div class="moon-foot">Permanece na hunt atual. Entre manualmente no Hardmode para os Alfas. Capturas usam a bola selecionada enquanto houver alvos elegíveis.</div>
+  <div class="moon-foot">A hunt atualiza as missões automaticamente. O script só coleta prêmios das missões e compra o item escolhido. Não usa bolas nem viaja.</div>
 </div>`;
 panel.querySelector('.moon-head').prepend((() => {
   const c = document.createElement('canvas'); c.width = c.height = 32;
@@ -328,8 +281,8 @@ const flag = name => panel.querySelector('[data-flag="' + name + '"]');
 const load = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (_) { return fallback; } };
 const save = (key, value) => localStorage.setItem(key, JSON.stringify(value));
 let owner = '', flags = { ...defaults, limits:{} }, running = false, busy = false, generation = 0;
-let snapshot = null, ledger = { counts:{}, pending:null }, eventKey = '', logs = [], throws = 0;
-let attempted = new Set(), nextPoll = 0, lastCatalog = '', status = '';
+let snapshot = null, ledger = { counts:{}, pending:null }, eventKey = '', logs = [];
+let nextPoll = 0, lastCatalog = '', status = '';
 const settingsKey = () => natalStore + ':settings:' + owner;
 const ledgerKey = () => natalStore + ':ledger:' + owner + ':' + eventKey;
 function log(message) {
@@ -347,14 +300,14 @@ function bind() {
   if (id === owner) return;
   const previous = owner; owner = id;
   stop(previous ? 'Conta alterada. Auto Natal desligado.' : 'Consulte o evento para começar.');
-  snapshot = null; eventKey = ''; ledger = { counts:{}, pending:null }; logs = []; throws = 0;
-  attempted.clear(); lastCatalog = ''; nextPoll = 0;
+  snapshot = null; eventKey = ''; ledger = { counts:{}, pending:null }; logs = [];
+  lastCatalog = ''; nextPoll = 0;
   flags = { ...defaults, ...(id ? load(settingsKey(), {}) : {}), limits:{} };
-  delete flags.maxThrows;
   const saved = id ? load(settingsKey(), {}) : {};
-  flags.limits = saved.limits && typeof saved.limits === 'object' ? saved.limits : {};
+  const oldLimits = saved.limits && typeof saved.limits === 'object' ? saved.limits : {};
+  const firstLimit = Object.entries(oldLimits)[0];
+  flags.limits = firstLimit ? { [firstLimit[0]]:firstLimit[1] } : {};
   for (const key of controlKeys) flag(key).checked = flags[key] === true;
-  ui('reservePoints').value = flags.reservePoints;
   render();
 }
 function guard(g, id, token) {
@@ -365,7 +318,7 @@ async function request(action, args, g, id, token) {
   if (!natalAllowedAction(action)) throw new Error('Ação não permitida pelo Auto Natal.');
   if (action === 'natalComprar') {
     const item = snapshot?.loja?.find(i => natalId(i.id) === natalId(args?.id));
-    if (!natalCanBuy(item, snapshot?.saldo, flags.reservePoints || 0)) {
+    if (!natalCanBuy(item, snapshot?.saldo, 0)) {
       throw new Error('Compra bloqueada. Só são aceitas moedas do evento sem diamantes.');
     }
   }
@@ -397,14 +350,6 @@ async function readEvent(g, id, token) {
   snapshot = data;
   return data;
 }
-function checkHunt() {
-  const s = gameState();
-  if (!s?.active || !(s.active.hp > 0) || s.fainted || !s.auto?.hunt || s.boss?.active) {
-    throw new Error('Ative a caça e confira o Pokémon antes de iniciar.');
-  }
-  const phase = window.RANQUEADA?.estado?.()?.fase;
-  if (phase && phase !== 'livre') throw new Error('Saia da ranqueada antes de lançar bolas pelo Auto Natal.');
-}
 function render() {
   ui('mode').textContent = running ? 'Ligado' : 'Desligado';
   ui('status').textContent = status;
@@ -412,7 +357,7 @@ function render() {
   ui('toggle').disabled = !running && (!owner || busy);
   ui('preview').disabled = !owner || running || busy;
   for (const key of controlKeys) flag(key).disabled = running || busy || !owner;
-  for (const key of ['reservePoints','quantity','item','add']) ui(key).disabled = running || busy || !owner;
+  for (const key of ['quantity','item','add']) ui(key).disabled = running || busy || !owner;
   ui('reconcile').hidden = !ledger.pending;
   ui('reconcile').disabled = running || busy;
   if (!snapshot) { ui('missions').textContent = ''; return; }
@@ -443,18 +388,11 @@ function render() {
 }
 function saveFlags() { if (owner) save(settingsKey(), flags); }
 for (const key of controlKeys) flag(key).onchange = () => { if (!running && !busy) { flags[key] = flag(key).checked; saveFlags(); } };
-for (const [key, max] of [['reservePoints',999999]]) {
-  ui(key).onchange = () => {
-    if (running || busy) return;
-    flags[key] = Math.max(key === 'maxThrows' ? 1 : 0, Math.min(max, Math.floor(Number(ui(key).value) || 0)));
-    ui(key).value = flags[key]; saveFlags();
-  };
-}
 ui('add').onclick = () => {
   if (running || busy || !snapshot || !owner) return;
   const id = ui('item').value, n = Number(ui('quantity').value);
   if (!snapshot.loja.some(i => natalId(i.id) === id) || !Number.isSafeInteger(n) || n < 1 || n > 100) return;
-  flags.limits[id] = n; saveFlags(); render();
+  flags.limits = { [id]:n }; saveFlags(); render();
 };
 ui('reconcile').onclick = () => {
   if (running || busy || !ledger.pending || !confirm('Confira o histórico e o saldo. Marcar a compra pendente como realizada para evitar uma compra duplicada?')) return;
@@ -472,7 +410,7 @@ ui('preview').onclick = async () => {
 ui('toggle').onclick = () => {
   if (running) { stop(); return; }
   if (busy || !owner) return;
-  running = true; generation++; throws = 0; attempted.clear(); nextPoll = 0;
+  running = true; generation++; nextPoll = 0;
   status = 'Iniciando consulta…'; render();
 };
 
@@ -482,7 +420,6 @@ async function tick() {
   const g = generation, id = owner, token = gameToken(); busy = true;
   try {
     guard(g, id, token);
-    const s = gameState();
     if (Date.now() >= nextPoll || !snapshot) {
       await readEvent(g, id, token); nextPoll = Date.now() + 15000;
       const plan = natalActions(snapshot, flags, ledger.counts);
@@ -501,18 +438,7 @@ async function tick() {
       }
     }
     guard(g, id, token);
-    if ((flags.captureDaily || flags.captureUnique) && s?.auto?.ball) {
-      const target = natalCaptureTargets(snapshot, s.captures, flags).find(c => !attempted.has(String(c.id)));
-      if (target) {
-        checkHunt();
-        const key = String(target.id); attempted.add(key);
-        await request('throwBall', { captureId:target.id, ball:s.auto.ball }, g, id, token);
-        throws++; log('Lançamento natalino aceito · ' + throws);
-      }
-    }
-    status = 'Acompanhando a hunt atual. ' +
-      'Lançamentos nesta execução ' + throws + '.';
-    if ((flags.captureDaily || flags.captureUnique) && !s?.auto?.ball) status += ' Selecione uma bola no jogo.';
+    status = 'Acompanhando as missões. Abates e capturas são atualizados pela hunt.';
     if (ledger.pending) status += ' Há uma compra pendente de conferência.';
   } catch (e) {
     if (g === generation) { log(e.message); stop(e.message + ' Confira o jogo antes de religar.'); }
