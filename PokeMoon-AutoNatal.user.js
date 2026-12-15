@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke Moon - Auto Natal
 // @namespace    local.pokemoon.natal
-// @version      0.1.0
+// @version      0.1.1
 // @description  Acompanha missões de Natal, coleta prêmios e permite compras com limites.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
@@ -270,21 +270,12 @@ function natalCaptureTargets(data, captures, flags) {
       (daily || (unique && Number(f.capturados) === 0));
   });
 }
-
-function natalBestZone(zones, islands, level) {
-  if (!Array.isArray(zones) || !Array.isArray(islands) || !Number.isSafeInteger(level)) return null;
-  const unlocked = new Set(islands.filter(i => i.liberada).map(i => i.nome));
-  return zones.filter(z => Number.isSafeInteger(z.i) && z.i >= 0 && Number.isSafeInteger(z.lv) &&
-    z.lv > 0 && z.lv <= level && z.n && z.esp && (!z.ilha || unlocked.has(z.ilha)) &&
-    !z.boss && !z.chefe && !z.luta && !z.bossId && !z.city && !z.hardmode)
-    .sort((a, b) => b.lv - a.lv || a.i - b.i)[0] || null;
-}
 const natalStore = 'kjd-auto-natal-v1';
 const gameState = () => typeof K === 'object' && K?.player ? K : window.IPM_ESTADO?.();
 const accountId = () => String(gameState()?.player?.id ?? gameState()?.player?.name ?? '');
 const gameToken = () => typeof q === 'string' && q ? q : localStorage.getItem('pmi_token') || '';
-const controlKeys = ['claimMissions', 'calendar', 'milestones', 'route', 'alpha', 'captureDaily', 'captureUnique', 'includeShiny', 'shop'];
-const defaults = { claimMissions:true, calendar:true, milestones:true, route:false, alpha:true,
+const controlKeys = ['claimMissions', 'calendar', 'milestones', 'captureDaily', 'captureUnique', 'includeShiny', 'shop'];
+const defaults = { claimMissions:true, calendar:true, milestones:true,
   captureDaily:false, captureUnique:false, includeShiny:false, shop:false, maxThrows:30, reservePoints:0, limits:{} };
 const panel = document.createElement('section');
 panel.id = 'kjd-auto-natal';
@@ -295,8 +286,6 @@ panel.innerHTML = `<div class="moon-head"><span class="moon-title">Auto Natal</s
   <label class="moon-line">Coletar prêmios das missões<input type="checkbox" data-flag="claimMissions"></label>
   <label class="moon-line">Resgatar Advento disponível<input type="checkbox" data-flag="calendar"></label>
   <label class="moon-line">Resgatar marcos do Álbum<input type="checkbox" data-flag="milestones"></label>
-  <label class="moon-line">Ir à maior hunt normal liberada<input type="checkbox" data-flag="route"></label>
-  <label class="moon-line">Pausar rota normal enquanto houver missão de Alfa<input type="checkbox" data-flag="alpha"></label>
   <label class="moon-line">Capturar para a diária<input type="checkbox" data-flag="captureDaily"></label>
   <label class="moon-line">Capturar fantasias faltantes<input type="checkbox" data-flag="captureUnique"></label>
   <label class="moon-line">Incluir shiny nos lançamentos<input type="checkbox" data-flag="includeShiny"></label>
@@ -315,7 +304,7 @@ panel.innerHTML = `<div class="moon-head"><span class="moon-title">Auto Natal</s
   <div class="moon-detail" data-n="status" role="status">Consulte o evento para ver as missões e a loja.</div>
   <details><summary>Missões e saldo</summary><div data-n="missions"></div></details>
   <details><summary>Registro</summary><div data-n="log"></div></details>
-  <div class="moon-foot">Use uma hunt com caça ativa. No Hardmode, entre pela tela do jogo. Capturas usam a bola selecionada e têm limite de lançamentos.</div>
+  <div class="moon-foot">Permanece na hunt atual. Entre manualmente no Hardmode para os Alfas. Capturas usam a bola selecionada e têm limite de lançamentos.</div>
 </div>`;
 panel.querySelector('.moon-head').prepend((() => {
   const c = document.createElement('canvas'); c.width = c.height = 32;
@@ -337,7 +326,7 @@ const load = (key, fallback) => { try { return JSON.parse(localStorage.getItem(k
 const save = (key, value) => localStorage.setItem(key, JSON.stringify(value));
 let owner = '', flags = { ...defaults, limits:{} }, running = false, busy = false, generation = 0;
 let snapshot = null, ledger = { counts:{}, pending:null }, eventKey = '', logs = [], throws = 0;
-let attempted = new Set(), expected, routed = false, nextPoll = 0, lastCatalog = '', status = '';
+let attempted = new Set(), nextPoll = 0, lastCatalog = '', status = '';
 const settingsKey = () => natalStore + ':settings:' + owner;
 const ledgerKey = () => natalStore + ':ledger:' + owner + ':' + eventKey;
 function log(message) {
@@ -346,7 +335,7 @@ function log(message) {
   ui('log').textContent = logs.join('\n');
 }
 function stop(message) {
-  generation++; running = false; expected = undefined;
+  generation++; running = false;
   status = message || 'Auto Natal desligado.';
   render();
 }
@@ -397,50 +386,13 @@ async function readEvent(g, id, token) {
   snapshot = data;
   return data;
 }
-function locationNow() {
-  const s = gameState(), i = s?.inst?.zona ?? s?.zone?.index;
-  return Number.isInteger(i) ? String(i) + ':' + Boolean(s?.inst?.furiosa) : null;
-}
 function checkHunt() {
   const s = gameState();
   if (!s?.active || !(s.active.hp > 0) || s.fainted || !s.auto?.hunt || s.boss?.active) {
     throw new Error('Ative a caça e confira o Pokémon antes de iniciar.');
   }
-  const other = ['rebosteio-auto-moonpass','ipm-rota-best','kjd-rota-shiny','kjd-rota-evolutiva','rebosteio-autopokelog'];
-  if (other.some(id => document.getElementById(id)?.classList.contains('moon-active'))) {
-    throw new Error('Pause as outras rotas de caça antes de iniciar.');
-  }
-  if (window.__ipmProfessionGatherLease) throw new Error('A Oficina está usando a hunt. Aguarde e ligue novamente.');
   const phase = window.RANQUEADA?.estado?.()?.fase;
-  if (phase && phase !== 'livre') throw new Error('Saia da ranqueada antes de usar a rota natalina.');
-}
-function shinyPresent(s) {
-  const frame = s?.caca?.foto ?? s?.caca?.f;
-  return (Array.isArray(s?.captures) && s.captures.some(c => c.shiny || c.sh)) ||
-    (Array.isArray(frame?.ents) && frame.ents.some(e => e.shiny && e.lado !== 'aliado' && !e.morto && e.hp > 0));
-}
-async function catalog(path) {
-  const token = gameToken();
-  const r = await fetch(path + '?token=' + encodeURIComponent(token), { credentials:'same-origin', cache:'no-store', signal:AbortSignal.timeout(15000) });
-  const data = await r.json();
-  if (!r.ok || data?.err) throw new Error('Não foi possível consultar as hunts.');
-  return data;
-}
-async function routeBest(g, id, token) {
-  const s = gameState();
-  const [h, islands] = await Promise.all([catalog('/api/hunts'), catalog('/api/ilhas')]);
-  guard(g, id, token); checkHunt();
-  if (locationNow() !== expected) throw new Error('Hunt alterada externamente. Auto Natal desligado.');
-  const zone = natalBestZone(h.zonas, islands.lista, s.player?.level);
-  if (!zone) throw new Error('Nenhuma hunt elegível no catálogo.');
-  const furiosa = typeof s.active?.tmArea === 'string' && Boolean(s.active.tmArea.trim());
-  const destination = String(zone.i) + ':' + furiosa;
-  if (destination !== locationNow()) {
-    await request('selectZone', { index:zone.i, furiosa, confirmo:furiosa, naoPerguntar:false }, g, id, token);
-    if (locationNow() !== destination) throw new Error('O jogo não confirmou a viagem. Confira a hunt.');
-    log('Hunt confirmada · ' + zone.n + (furiosa ? ' · Furiosa' : ''));
-  }
-  expected = locationNow();
+  if (phase && phase !== 'livre') throw new Error('Saia da ranqueada antes de lançar bolas pelo Auto Natal.');
 }
 function render() {
   ui('mode').textContent = running ? 'Ligado' : 'Desligado';
@@ -509,7 +461,7 @@ ui('preview').onclick = async () => {
 ui('toggle').onclick = () => {
   if (running) { stop(); return; }
   if (busy || !owner) return;
-  running = true; generation++; throws = 0; attempted.clear(); expected = locationNow(); routed = false; nextPoll = 0;
+  running = true; generation++; throws = 0; attempted.clear(); nextPoll = 0;
   status = 'Iniciando consulta…'; render();
 };
 
@@ -538,15 +490,6 @@ async function tick() {
       }
     }
     guard(g, id, token);
-    const alphaPending = flags.alpha && natalPending(snapshot, 'alpha');
-    if (flags.route && !alphaPending && !s?.inst?.hardmode && !s?.zone?.hardmode) {
-      checkHunt();
-      if (expected !== locationNow()) throw new Error('Hunt alterada externamente. Auto Natal desligado.');
-      if (!routed) {
-        if (shinyPresent(s)) { status = 'Aguardando o encontro shiny antes de viajar.'; return; }
-        await routeBest(g, id, token); routed = true;
-      }
-    }
     if ((flags.captureDaily || flags.captureUnique) && throws < flags.maxThrows && s?.auto?.ball) {
       const target = natalCaptureTargets(snapshot, s.captures, flags).find(c => !attempted.has(String(c.id)));
       if (target) {
@@ -556,7 +499,7 @@ async function tick() {
         throws++; log('Lançamento natalino aceito · ' + throws + '/' + flags.maxThrows);
       }
     }
-    status = (alphaPending ? 'Priorize uma hunt no Hardmode para os Alfas. ' : 'Acompanhando o evento. ') +
+    status = 'Acompanhando a hunt atual. ' +
       'Lançamentos ' + throws + '/' + flags.maxThrows + '.';
     if ((flags.captureDaily || flags.captureUnique) && !s?.auto?.ball) status += ' Selecione uma bola no jogo.';
     if (ledger.pending) status += ' Há uma compra pendente de conferência.';
