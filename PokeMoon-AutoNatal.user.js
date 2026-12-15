@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke Moon - Auto Natal
 // @namespace    local.pokemoon.natal
-// @version      0.1.4
+// @version      0.1.5
 // @description  Acompanha missões de Natal, coleta prêmios e permite compras com limites.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
@@ -243,7 +243,7 @@ const defaults = { claimMissions:true, shop:false, limits:{} };
 const panel = document.createElement('section');
 panel.id = 'kjd-auto-natal';
 panel.className = 'moon-panel';
-panel.innerHTML = `<div class="moon-head"><span class="moon-title">Auto Natal</span><button type="button" data-n="close" aria-label="Fechar">×</button></div>
+panel.innerHTML = `<div class="moon-head"><span class="moon-title">Auto Natal<span class="moon-dot" data-n="indicator" aria-label="Desligado" title="Desligado"></span></span><button type="button" data-n="close" aria-label="Fechar">×</button></div>
 <div class="moon-body">
   <div class="moon-state" data-n="mode">Desligado</div>
   <label class="moon-line">Coletar prêmios das missões<input type="checkbox" data-flag="claimMissions"></label>
@@ -351,6 +351,9 @@ async function readEvent(g, id, token) {
   return data;
 }
 function render() {
+  panel.classList.toggle('moon-active', running);
+  ui('indicator').setAttribute('aria-label', running ? 'Ligado' : 'Desligado');
+  ui('indicator').title = running ? 'Ligado' : 'Desligado';
   ui('mode').textContent = running ? 'Ligado' : 'Desligado';
   ui('status').textContent = status;
   ui('toggle').textContent = running ? 'Desligar' : 'Ligar';
