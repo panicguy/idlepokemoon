@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke Moon - Bestiário dos Alfas
 // @namespace    local.pokemoon.rota-alfas
-// @version      0.1.0
+// @version      0.1.1
 // @description  Percorre hunts liberadas até a meta de Alfas por território e registra a XP/h do Analyser.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
@@ -227,11 +227,15 @@ const main = panel('moon-rota-alfas', 'Bestiário dos Alfas', '<label class="moo
 main.querySelector('span').insertAdjacentHTML('beforeend','<i class="moon-dot"></i>');
 const historyPanel = panel('moon-rota-alfas-historico', 'XP/h por hunt', '<div class="moon-detail" style="max-height:50vh;overflow:auto"></div>');
 historyPanel.style.right = '335px';
-const icon = document.createElement('canvas'); icon.width = icon.height = 16;
-const pen = icon.getContext('2d');
-for (const [color, boxes] of [['#613229',[[2,3,12,12]]],['#efc677',[[3,2,10,11]]],['#9d462d',[[5,8,6,3],[4,5,2,2],[7,4,2,2],[10,5,2,2]]]]) {
-  pen.fillStyle = color; for (const box of boxes) pen.fillRect(...box);
-}
+const icon = document.createElement('canvas');
+icon.width = icon.height = 32;
+const alphaSprite = new Image();
+alphaSprite.onload = () => {
+  icon.width = alphaSprite.naturalWidth;
+  icon.height = alphaSprite.naturalHeight;
+  icon.getContext('2d').drawImage(alphaSprite, 0, 0);
+};
+alphaSprite.src = '/icons/hardmode.png';
 addMoonDockButton('rota-alfas','Bestiário dos Alfas',icon,main);
 const input = main.querySelector('input'), start = main.querySelector('[data-start]'), status = main.querySelector('[role=status]');
 let active = null, busy = false, bound = '';
