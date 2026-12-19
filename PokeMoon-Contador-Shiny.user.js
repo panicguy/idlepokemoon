@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         PokeMoon · Contador de garantia shiny
-// @version      0.1.3
+// @version      0.1.4
 // @description  Mostra a garantia do shiny da hunt ativa em um contador flutuante.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
@@ -41,14 +41,14 @@
       const species = typeof instance.especie === 'string' ? instance.especie.trim() : '';
       const liveName = live?.esp ?? live?.name;
       if (hard?.esp && hard?.base && matchesHardSpecies(hard,species)) {
-        return {name:hard.esp, key:normalize(hard.esp), baseKey:normalize(hard.base),
+        return {name:hard.esp, key:normalize(hard.esp),
           lookType:Number(hard.ltS), zone:hard.id, difficult:true};
       }
       // The instance can identify the species even while the menu is loading.
       const known = species || (/\bhell\b/i.test(liveName) ? liveName : '');
       if (!known) return null;
       const name = /\s+hell$/i.test(known) ? known : known + ' Hell';
-      return {name, key:normalize(name), baseKey:normalize(hellBase(known)),
+      return {name, key:normalize(name),
         lookType:normalize(liveName) === normalize(name) ? Number(live?.ltS ?? live?.shinyLookType) : NaN,
         zone:typeof instance.hunt === 'string' ? instance.hunt : instance.zona ?? normalize(name), difficult:true};
     }
@@ -64,18 +64,18 @@
 
   function readGuarantee(data, hunt, selectedBall) {
     if (!hunt || !Array.isArray(data?.list)) return null;
-    const exact = data.list.find(row => row?.shiny && normalize(row.name) === hunt.key);
-    // A Hell shiny uses the same guarantee as its base species; the API supplies its own g key.
-    const shiny = hunt.difficult
-      ? data.list.find(row => row?.shiny && normalize(row.name) === hunt.baseKey) ?? exact
-      : exact;
+    // Minhas Capturas gives the Hell variant its own row and guarantee reference.
+    // The normal species can have different progress and is never a valid fallback.
+    const shiny = data.list.find(row => row?.shiny && normalize(row.name) === hunt.key);
     const meter = shiny?.g && data.garantia?.[shiny.g];
     const target = Number(meter?.pity);
     const points = Number(meter?.pts ?? 0);
     const base = data.valor?.[0] ?? ['premier', 'Moon Ball', 1];
-    const ball = selectedBall
+    const chosen = selectedBall
       ? (data.valor ?? [base]).find(item => item[0] === selectedBall)
       : base;
+    // Hardmode can still show the official Moon Ball equivalent when the effective ball is unknown.
+    const ball = chosen ?? (hunt.difficult && Array.isArray(data.valor) ? data.valor.find(item=>item[0]==='premier') : null);
     if (hunt.difficult && meter?.semHd) return null;
     const factor = hunt.difficult ? Number(data.dificil?.peso) : 1;
     const weight = Number(ball?.[2]) * factor;
@@ -83,7 +83,7 @@
         !Number.isFinite(weight) || !(weight > 0) || typeof ball?.[1] !== 'string') return null;
     const remainingPoints = Math.max(0, Math.ceil(target - points - 1e-9));
     const balls = Math.max(0, Math.ceil(remainingPoints / weight - 1e-9));
-    const lookType = hunt.difficult ? Number(hunt.lookType) || Number(exact?.lookType) || 0
+    const lookType = hunt.difficult ? Number(hunt.lookType) || Number(shiny.lookType) || 0
       : Number(shiny.lookType) || hunt.lookType;
     return { balls, label: ball[1], lookType };
   }
@@ -322,7 +322,7 @@
       return;
     }
     const card = hunt && Array.from(captures.querySelectorAll('.bm-card.mc-sh.mc-comg'))
-      .find(entry => [hunt.key, hunt.baseKey].includes(normalize(entry.querySelector('.bm-cnm')?.textContent.trim().replace(/^✨\s*/, ''))));
+      .find(entry => normalize(entry.querySelector('.bm-cnm')?.textContent.trim().replace(/^✨\s*/, '')) === hunt.key);
     const anchor = card?.querySelector('.mc-gc') ?? summary;
     if (pin.parentElement !== anchor) anchor.append(pin);
     pin.disabled = !hunt;
