@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke Moon - Troca de Figurinhas
 // @namespace    https://github.com/panicguy/idlepokemoon
-// @version      0.3.0
+// @version      0.3.1
 // @description  Troca figurinhas repetidas ou únicas selecionadas entre contas do Hub.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
@@ -306,7 +306,7 @@
   const caminho = () => origem.value + '/' + destino.value + '/' + Number(idaVolta.checked) +
     (versaoPonte() === '3' ? '/' + Number(unicas.checked) : '');
   revisar.onclick = () => { limpaPlano(); pede('revisar/' + caminho()); };
-  executar.onclick = () => { executar.hidden = true; pede('executar/' + caminho(), 240000); };
+  executar.onclick = () => { executar.hidden = true; pede('executar/' + caminho(), 600000); };
   window.addEventListener('kjd-figurinhas-retorno', ({ detail }) => {
     if (detail.progresso) {
       status.textContent = detail.progresso;
