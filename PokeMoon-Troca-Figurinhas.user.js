@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Poke Moon - Troca de Figurinhas
 // @namespace    https://github.com/panicguy/idlepokemoon
-// @version      0.3.1
+// @version      0.3.2
 // @description  Troca figurinhas repetidas ou únicas selecionadas entre contas do Hub.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
