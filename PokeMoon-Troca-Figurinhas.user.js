@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Poke Moon - Troca de Figurinhas
 // @namespace    https://github.com/panicguy/idlepokemoon
-// @version      0.2.0
-// @description  Troca figurinhas repetidas entre contas do Hub.
+// @version      0.3.0
+// @description  Troca figurinhas repetidas ou únicas selecionadas entre contas do Hub.
 // @match        https://idlepokemoon.com.br/play*
 // @run-at       document-idle
 // @grant        none
@@ -206,6 +206,7 @@
       <button type="button" data-fechar aria-label="Fechar painel">×</button></header>
     <div class="moon-body">
       <label class="moon-line">Quem envia <select data-origem></select></label>
+      <label class="moon-line" title="Permite enviar a última cópia de uma figurinha que falta no álbum de quem recebe.">Enviar Únicas <input type="checkbox" data-unicas></label>
       <label class="moon-line">Quem recebe <select data-destino></select></label>
       <label class="moon-line">Incluir repetidas no sentido inverso <input type="checkbox" data-ida-volta></label>
       <button type="button" class="moon-go" data-revisar>Revisar figurinhas</button>
@@ -244,6 +245,7 @@
   moonDock().drag(painel, painel.querySelector('header'), { storageKey: 'kjd-figurinhas-posicao' });
 
   const origem = painel.querySelector('[data-origem]');
+  const unicas = painel.querySelector('[data-unicas]');
   const destino = painel.querySelector('[data-destino]');
   const idaVolta = painel.querySelector('[data-ida-volta]');
   const revisar = painel.querySelector('[data-revisar]');
@@ -253,10 +255,14 @@
   let contas = [];
   let ocupado = false;
   let prazo;
+  const versaoPonte = () => document.documentElement.dataset.kjdFigurinhas;
+  const ponteDisponivel = () => ['2', '3'].includes(versaoPonte());
 
   function atualizaBotoes() {
-    const indisponivel = ocupado || contas.length < 2 || document.documentElement.dataset.kjdFigurinhas !== '2';
+    const indisponivel = ocupado || contas.length < 2 || !ponteDisponivel();
     origem.disabled = destino.disabled = idaVolta.disabled = indisponivel;
+    unicas.disabled = indisponivel || versaoPonte() !== '3';
+    unicas.title = versaoPonte() === '3' ? '' : 'Atualize a ponte do Hub para enviar únicas.';
     revisar.disabled = indisponivel || !origem.value || !destino.value || origem.value === destino.value;
     executar.disabled = ocupado;
   }
@@ -266,7 +272,7 @@
   }
   function pede(rotação, espera = 30000) {
     if (ocupado) return;
-    if (document.documentElement.dataset.kjdFigurinhas !== '2') {
+    if (!ponteDisponivel()) {
       status.textContent = 'Instale a ponte de figurinhas no Hub.';
       return;
     }
@@ -294,9 +300,11 @@
     limpaPlano();
     atualizaBotoes();
   }
-  origem.onchange = ajustaDestino;
-  destino.onchange = idaVolta.onchange = limpaPlano;
-  const caminho = () => origem.value + '/' + destino.value + '/' + Number(idaVolta.checked);
+  origem.onchange = () => { unicas.checked = false; ajustaDestino(); };
+  destino.onchange = () => { unicas.checked = false; limpaPlano(); };
+  idaVolta.onchange = unicas.onchange = limpaPlano;
+  const caminho = () => origem.value + '/' + destino.value + '/' + Number(idaVolta.checked) +
+    (versaoPonte() === '3' ? '/' + Number(unicas.checked) : '');
   revisar.onclick = () => { limpaPlano(); pede('revisar/' + caminho()); };
   executar.onclick = () => { executar.hidden = true; pede('executar/' + caminho(), 240000); };
   window.addEventListener('kjd-figurinhas-retorno', ({ detail }) => {
@@ -308,12 +316,14 @@
     ocupado = false;
     if (Array.isArray(detail.contas)) {
       contas = detail.contas;
+      unicas.checked = false;
       preenche(origem, contas, String(detail.slotPainel));
       ajustaDestino();
     }
     if (detail.plano) {
-      plano.textContent = detail.plano.map(({ nome, cartas }) =>
-        nome + ' envia ' + cartas.length + (cartas.length ? '\n' + cartas.join(', ') : '')).join('\n\n');
+      plano.textContent = detail.plano.map(({ nome, cartas, unicas = [] }) =>
+        nome + ' envia ' + cartas.length + (unicas.length ? ' (' + unicas.length + ' únicas)' : '') +
+        (cartas.length ? '\n' + cartas.map(carta => carta + (unicas.includes(carta) ? ' [única]' : '')).join(', ') : '')).join('\n\n');
       plano.hidden = executar.hidden = false;
     }
     status.textContent = detail.mensagem || '';
